@@ -24,8 +24,10 @@ import (
 
 	"github.com/onsi/ginkgo/v2/types"
 	"github.com/onsi/gomega"
+	configv1 "github.com/openshift/api/config/v1"
 	corev1 "k8s.io/api/core/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"k8s.io/client-go/kubernetes/scheme"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/client/fake"
@@ -120,6 +122,39 @@ func TestDiagnostics(t *testing.T) {
 // TestIsMicroShiftCluster exercises the MicroShift detection helper without
 // a live cluster. The helper checks for the "microshift-version" ConfigMap in
 // the "kube-public" namespace.
+func TestProviderVMStable(t *testing.T) {
+	withFakeClient(t, func() {
+		platform = configv1.VSpherePlatformType
+
+		var failures []string
+
+		g := gomega.NewGomega(func(message string, _ ...int) { failures = append(failures, message) })
+		infraMachine := &unstructured.Unstructured{}
+		infraMachine.SetNamespace("test")
+		infraMachine.SetUID("infra-uid")
+		verifyProviderVMStable(g, infraMachine, nil)
+
+		if len(failures) != 0 {
+			t.Fatal("initially absent provider VM should remain a valid baseline")
+		}
+
+		vm := &unstructured.Unstructured{Object: map[string]interface{}{"apiVersion": "infrastructure.cluster.x-k8s.io/v1beta2", "kind": "VSphereVM"}}
+		vm.SetName("unexpected-vm")
+		vm.SetNamespace("test")
+		vm.SetOwnerReferences([]metav1.OwnerReference{{Kind: "VSphereMachine", UID: "infra-uid"}})
+
+		if err := cl.Create(ctx, vm); err != nil {
+			t.Fatal(err)
+		}
+
+		verifyProviderVMStable(g, infraMachine, nil)
+
+		if len(failures) == 0 {
+			t.Fatal("provider VM appearing after an absent baseline must be detected")
+		}
+	})
+}
+
 func TestIsMicroShiftCluster(t *testing.T) {
 	t.Run("returns true when microshift-version ConfigMap exists", func(t *testing.T) {
 		g := gomega.NewWithT(t)
