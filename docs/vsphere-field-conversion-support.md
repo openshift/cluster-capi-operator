@@ -36,15 +36,17 @@ or `linkedClone` for new objects and spec changes. Omitted or empty CAPV clone
 mode is rejected by conversion: CAPV can select linked cloning based on available
 snapshots, whereas Machine API omission means full cloning. The converter does
 not query vCenter. Admission permits UPDATEs with an unchanged spec, allowing
-metadata/finalizer cleanup of existing objects that omit clone mode. Other
-unsupported-field validations still apply.
+metadata/finalizer cleanup of existing objects that omit clone mode or contain
+other unsupported fields. This exception applies to the entire unsupported-field
+deny policy; CREATEs and spec-changing UPDATEs remain subject to every validation.
+Warning-only validation and converter checks are unchanged.
 
 Existing ambiguous objects remain unsupported for conversion. Choose the intended
 explicit mode before migration. Where CAPV webhooks permit an in-place spec repair,
 this policy allows setting a supported mode; it does not bypass webhook immutability.
 For immutable templates, create a new template with explicit mode and use the
 supported rollout procedure. Retire old resources through normal authoritative-root
-deletion; no finalizer bypass is required by this clone-mode policy. Machine API
+deletion; no finalizer bypass is required by this deny policy. Machine API
 omission remains supported and converts to explicit CAPV `fullClone`.
 
 Machine API conversion returns CAPV `powerOffMode: hard`. IPv4 DHCP is derived

@@ -36,6 +36,9 @@ metadata:
   name: openshift-cluster-api-unsupported-vsphere-spec-fields
 spec:
   failurePolicy: Fail
+  matchConditions:
+  - expression: request.operation != 'UPDATE' || object.spec != oldObject.spec
+    name: validate-only-new-or-changed-specs
   matchConstraints:
     resourceRules:
     - apiGroups:
@@ -49,9 +52,8 @@ spec:
       - vspheremachines
       - vspheremachinetemplates
   validations:
-  - expression: (request.operation == 'UPDATE' && object.spec == oldObject.spec) ||
-      (has(variables.machineSpec.cloneMode) && variables.machineSpec.cloneMode in
-      ['fullClone', 'linkedClone'])
+  - expression: has(variables.machineSpec.cloneMode) && variables.machineSpec.cloneMode
+      in ['fullClone', 'linkedClone']
     messageExpression: variables.specPath + '.cloneMode is not supported when omitted
       or empty; set fullClone or linkedClone explicitly'
   - expression: |-

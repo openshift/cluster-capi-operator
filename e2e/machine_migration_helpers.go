@@ -102,7 +102,7 @@ func createCAPIMachine(ctx context.Context, cl client.Client, machineName string
 		return cl.Create(ctx, newCapiMachine)
 	}, capiframework.WaitMedium, capiframework.RetryMedium).Should(Succeed(), "Should have successfully created CAPI machine %s/%s", newCapiMachine.Namespace, newCapiMachine.Name)
 
-	infraMachine := createInfraMachineFromReference(ctx, cl, referenceCapiMachine.Name, machineName)
+	infraMachine := createInfraMachineFromReference(ctx, cl, referenceCapiMachine.Spec.InfrastructureRef.Name, machineName)
 
 	trackResource(newCapiMachine)
 	trackResource(infraMachine)

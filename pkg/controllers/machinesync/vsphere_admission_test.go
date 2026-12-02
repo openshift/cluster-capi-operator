@@ -42,8 +42,9 @@ import (
 
 var _ = Describe("Unsupported vSphere fields admission", Ordered, func() {
 	var (
-		namespace     *corev1.Namespace
-		legacyObjects []*unstructured.Unstructured
+		namespace                *corev1.Namespace
+		legacyObjects            []*unstructured.Unstructured
+		legacyUnsupportedObjects []*unstructured.Unstructured
 	)
 
 	newObject := func(kind string) *unstructured.Unstructured {
@@ -83,6 +84,33 @@ var _ = Describe("Unsupported vSphere fields admission", Ordered, func() {
 			DeferCleanup(func() { Expect(k8sClient.Delete(ctx, obj)).To(Succeed()) })
 
 			legacyObjects = append(legacyObjects, obj)
+		}
+
+		for _, kind := range []string{"VSphereMachine", "VSphereMachineTemplate"} {
+			obj := newObject(kind)
+
+			path := []string{"spec", "storagePolicyName"}
+			if kind == "VSphereMachineTemplate" {
+				path = []string{"spec", "template", "spec", "storagePolicyName"}
+			}
+
+			Expect(unstructured.SetNestedField(obj.Object, "gold", path...)).To(Succeed(), "failed to configure legacy %s storage policy", kind)
+			obj.SetFinalizers([]string{"test.openshift.io/legacy-cleanup"})
+			Expect(k8sClient.Create(ctx, obj)).To(Succeed(), "failed to create legacy unsupported %s before installing admission policies", kind)
+			DeferCleanup(func() {
+				Eventually(func() error {
+					if err := k8sClient.Get(ctx, client.ObjectKeyFromObject(obj), obj); err != nil {
+						return err
+					}
+
+					obj.SetFinalizers(nil)
+
+					return k8sClient.Update(ctx, obj)
+				}, setupTimeout).Should(Succeed(), "failed to clear legacy %s test finalizer", kind)
+				Expect(k8sClient.Delete(ctx, obj)).To(Succeed(), "failed to delete legacy unsupported %s", kind)
+			})
+
+			legacyUnsupportedObjects = append(legacyUnsupportedObjects, obj)
 		}
 
 		data, err := os.ReadFile("../../../capi-operator-manifests/vsphere/manifests.yaml")
@@ -157,6 +185,31 @@ var _ = Describe("Unsupported vSphere fields admission", Ordered, func() {
 			Expect(k8sClient.Update(ctx, obj, client.DryRunAll)).To(MatchError(ContainSubstring("cloneMode is not supported")))
 		}
 	})
+
+	DescribeTable("should allow finalizer removal from legacy unsupported specs", func(index int) {
+		obj := legacyUnsupportedObjects[index].DeepCopy()
+		obj.SetFinalizers(nil)
+		Expect(k8sClient.Update(ctx, obj)).To(Succeed(), "finalizer-only update of legacy %s with explicit fullClone and storagePolicyName must succeed", obj.GetKind())
+	},
+		Entry("Machine", 0),
+		Entry("MachineTemplate", 1),
+	)
+
+	DescribeTable("should deny spec changes to legacy unsupported specs", func(index int) {
+		obj := legacyUnsupportedObjects[index].DeepCopy()
+		Expect(k8sClient.Get(ctx, client.ObjectKeyFromObject(obj), obj)).To(Succeed(), "failed to read legacy %s", obj.GetKind())
+
+		path := []string{"spec", "numCPUs"}
+		if obj.GetKind() == "VSphereMachineTemplate" {
+			path = []string{"spec", "template", "spec", "numCPUs"}
+		}
+
+		Expect(unstructured.SetNestedField(obj.Object, int64(4), path...)).To(Succeed(), "failed to change legacy %s CPU count", obj.GetKind())
+		Expect(k8sClient.Update(ctx, obj, client.DryRunAll)).To(MatchError(ContainSubstring("storagePolicyName is not supported")), "spec-changing update must still reject unsupported storage policy")
+	},
+		Entry("Machine", 0),
+		Entry("MachineTemplate", 1),
+	)
 
 	It("should ship the vSphere admission profile", func() {
 		Expect(admissiontestutils.LoadAdmissionPolicyProfiles()).To(HaveKey("vsphere"))
