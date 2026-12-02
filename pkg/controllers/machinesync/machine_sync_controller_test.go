@@ -1191,17 +1191,14 @@ var _ = Describe("With a running MachineSync Reconciler", func() {
 
 					Context("and the InfraMachine does not exist", func() {
 						It("should update the synchronized condition on the MAPI machine to False", func() {
-							// TODO: Revert this to a useful error message.
-							// We changed how fetchCAPIInfraResources behaves, so now we fail at a later point in the code.
-							// This still fails, the behaviour is the same - it's just a less useful error for an end user.
-							// We need to revisit fetchCAPIInfraResources.
+							missingMachine := capiMachine.Namespace + "/" + capiMachine.Spec.InfrastructureRef.Name
 							Eventually(k.Object(mapiMachine), timeout).Should(
 								HaveField("Status.Conditions", ContainElement(
 									SatisfyAll(
 										HaveField("Type", Equal(consts.SynchronizedCondition)),
 										HaveField("Status", Equal(corev1.ConditionFalse)),
 										HaveField("Reason", Equal("FailedToConvertCAPIMachineToMAPI")),
-										HaveField("Message", ContainSubstring("unexpected InfraMachine type, expected AWSMachine, got <nil>")),
+										HaveField("Message", ContainSubstring("infrastructure machine not found: AWSMachine "+missingMachine)),
 									))),
 							)
 						})

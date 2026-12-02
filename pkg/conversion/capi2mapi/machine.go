@@ -93,7 +93,6 @@ func fromCAPIMachineToMAPIMachine(capiMachine *clusterv1.Machine, additionalMach
 	}
 
 	if capiMachine.Spec.Deletion.NodeDeletionTimeoutSeconds != nil {
-		// TODO(docs): document this.
 		// We tolerate if the NodeDeletionTimeout is set to the CAPI default of 10s,
 		// as CAPI automatically sets this on the machine when we convert MAPI->CAPI.
 		// Otherwise if it is set to a non-default value we fail.
