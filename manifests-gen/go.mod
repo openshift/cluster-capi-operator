@@ -98,3 +98,6 @@ require (
 	sigs.k8s.io/randfill v1.0.0 // indirect
 	sigs.k8s.io/structured-merge-diff/v4 v4.6.0 // indirect
 )
+
+// CVE-2026-116591
+replace github.com/klauspost/compress => github.com/openshift-sustaining/compress v1.19.2-sec.1
