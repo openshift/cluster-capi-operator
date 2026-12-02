@@ -63,6 +63,13 @@ ocp-manifests: manifests-gen ## Generate admission policy profiles for image emb
 		--name cluster-capi-operator \
 		--platform AWS \
 		--install-order 30
+	./bin/manifests-gen \
+		--manifests-path ./capi-operator-manifests \
+		--profile-name vsphere \
+		--kustomize-dir ./admission-policies/vsphere \
+		--name cluster-capi-operator \
+		--platform VSphere \
+		--install-order 30
 
 bin/%: FORCE | bin/
 	go build -o "$@" "./cmd/$*"
@@ -89,7 +96,7 @@ unit: .localtestenv test-e2e-diagnostics ## Run unit tests
 
 .PHONY: test-e2e-diagnostics
 test-e2e-diagnostics: ## Run e2e unit tests (no cluster required)
-	go test -count=1 -race -run 'TestDiagnostics|TestIsMicroShiftCluster|TestClustersCRDFromManifests|TestNextMinorVersion|TestRemoveSpecPropertyFromAllVersions|TestTargetUpdateOffered|TestDigestPinnedReleaseRef|TestDetermineRegistryAuthFilePath|TestOCAuthArgs|TestResolveAWSMachineTemplateForMachineSet|TestWaitForMachineSetAWSMachineTemplateFollowsReplacedReference' ./e2e/...
+	go test -count=1 -race -run 'TestDiagnostics|TestProviderVMStable|TestIsMicroShiftCluster|TestClustersCRDFromManifests|TestNextMinorVersion|TestRemoveSpecPropertyFromAllVersions|TestTargetUpdateOffered|TestDigestPinnedReleaseRef|TestDetermineRegistryAuthFilePath|TestOCAuthArgs|TestResolveAWSMachineTemplateForMachineSet|TestWaitForMachineSetAWSMachineTemplateFollowsReplacedReference' ./e2e/...
 
 .PHONY: e2e
 e2e: ## Run e2e tests against active kubeconfig
