@@ -306,3 +306,6 @@ require (
 )
 
 replace google.golang.org/grpc => github.com/openshift-sustaining/grpc-go v1.71.3-sec.1
+
+// CVE-2026-116591
+replace github.com/klauspost/compress => github.com/openshift-sustaining/compress v1.18.0-sec.1
