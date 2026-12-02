@@ -318,3 +318,6 @@ require (
 
 // CVE-2026-33814
 replace golang.org/x/net => github.com/openshift-sustaining/net v0.50.0-sec.3
+
+// CVE-2026-116591
+replace github.com/klauspost/compress => github.com/openshift-sustaining/compress v1.19.2-sec.1
