@@ -1,6 +1,6 @@
 module github.com/openshift/cluster-capi-operator/manifests-gen
 
-go 1.22.7
+go 1.23
 
 require (
 	github.com/cert-manager/cert-manager v1.14.7
@@ -101,3 +101,6 @@ require (
 	sigs.k8s.io/json v0.0.0-20221116044647-bc3834ca7abd // indirect
 	sigs.k8s.io/structured-merge-diff/v4 v4.4.1 // indirect
 )
+
+// CVE-2026-116591
+replace github.com/klauspost/compress => github.com/openshift-sustaining/compress v1.18.4-sec.1
