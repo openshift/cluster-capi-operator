@@ -157,34 +157,41 @@ var _ = Describe("Unsupported vSphere fields admission", Ordered, func() {
 			Should(MatchError(ContainSubstring("thumbprint is not supported")))
 	})
 
-	It("should allow legacy clone-mode metadata cleanup without permitting spec changes", func() {
-		for _, original := range legacyObjects {
-			obj := original.DeepCopy()
-			obj.SetFinalizers([]string{"test.openshift.io/legacy-cleanup"})
-			Expect(k8sClient.Update(ctx, obj, client.DryRunAll)).To(Succeed())
+	DescribeTable("should allow legacy clone-mode finalizer-only updates", func(index int) {
+		original := legacyObjects[index]
+		obj := original.DeepCopy()
+		obj.SetFinalizers([]string{"test.openshift.io/legacy-cleanup"})
+		Expect(k8sClient.Update(ctx, obj, client.DryRunAll)).To(Succeed(), "finalizer-only dry-run update of legacy %s must succeed", obj.GetKind())
 
-			// Model an old object with a finalizer without leaving a persistent test finalizer.
-			oldObject := original.DeepCopy()
-			oldObject.SetFinalizers([]string{"test.openshift.io/legacy-cleanup"})
-			Expect(k8sClient.Update(ctx, oldObject)).To(Succeed())
-			DeferCleanup(func() {
-				Expect(k8sClient.Get(ctx, client.ObjectKeyFromObject(original), oldObject)).To(Succeed())
-				oldObject.SetFinalizers(nil)
-				Expect(k8sClient.Update(ctx, oldObject)).To(Succeed())
-			})
-			oldObject.SetFinalizers(nil)
-			Expect(k8sClient.Update(ctx, oldObject)).To(Succeed())
+		Expect(k8sClient.Update(ctx, obj)).To(Succeed(), "failed to add a test finalizer to legacy %s", obj.GetKind())
+		DeferCleanup(func() {
+			Expect(k8sClient.Get(ctx, client.ObjectKeyFromObject(original), obj)).To(Succeed(), "failed to read legacy %s for cleanup", obj.GetKind())
+			obj.SetFinalizers(nil)
+			Expect(k8sClient.Update(ctx, obj)).To(Succeed(), "failed to clean up legacy %s test finalizer", obj.GetKind())
+		})
+		obj.SetFinalizers(nil)
+		Expect(k8sClient.Update(ctx, obj)).To(Succeed(), "finalizer removal from legacy %s must succeed without cloneMode", obj.GetKind())
+	},
+		Entry("Machine", 0),
+		Entry("MachineTemplate", 1),
+	)
 
-			path := []string{"spec", "numCPUs"}
-			if obj.GetKind() == "VSphereMachineTemplate" {
-				path = []string{"spec", "template", "spec", "numCPUs"}
-			}
+	DescribeTable("should deny spec changes with legacy clone-mode omission", func(index int) {
+		original := legacyObjects[index]
+		obj := original.DeepCopy()
+		Expect(k8sClient.Get(ctx, client.ObjectKeyFromObject(original), obj)).To(Succeed(), "failed to read legacy %s before changing its spec", obj.GetKind())
 
-			Expect(k8sClient.Get(ctx, client.ObjectKeyFromObject(original), obj)).To(Succeed())
-			Expect(unstructured.SetNestedField(obj.Object, int64(4), path...)).To(Succeed())
-			Expect(k8sClient.Update(ctx, obj, client.DryRunAll)).To(MatchError(ContainSubstring("cloneMode is not supported")))
+		path := []string{"spec", "numCPUs"}
+		if obj.GetKind() == "VSphereMachineTemplate" {
+			path = []string{"spec", "template", "spec", "numCPUs"}
 		}
-	})
+
+		Expect(unstructured.SetNestedField(obj.Object, int64(4), path...)).To(Succeed(), "failed to change legacy %s CPU count", obj.GetKind())
+		Expect(k8sClient.Update(ctx, obj, client.DryRunAll)).To(MatchError(ContainSubstring("cloneMode is not supported")), "spec-changing update of legacy %s must still require cloneMode", obj.GetKind())
+	},
+		Entry("Machine", 0),
+		Entry("MachineTemplate", 1),
+	)
 
 	DescribeTable("should allow finalizer removal from legacy unsupported specs", func(index int) {
 		obj := legacyUnsupportedObjects[index].DeepCopy()

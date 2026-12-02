@@ -17,6 +17,8 @@ limitations under the License.
 package machinemigration
 
 import (
+	"time"
+
 	. "github.com/onsi/ginkgo/v2"
 	. "github.com/onsi/gomega"
 
@@ -496,7 +498,7 @@ var _ = Describe("With a running MachineMigration controller", func() {
 							By("Marking the mirrored Machine as synchronized with its authority")
 							Eventually(k.UpdateStatus(mapiMachine, func() {
 								mapiMachine.Status.SynchronizedGeneration = capiMachine.Generation
-							})).Should(Succeed())
+							}), time.Second).Should(Succeed(), "failed to mark the Machine API Machine as synchronized")
 
 							By("Requesting pause on the old authoritative resources")
 
@@ -506,12 +508,14 @@ var _ = Describe("With a running MachineMigration controller", func() {
 							By("Waiting for the infrastructure provider to acknowledge pause")
 							Eventually(k.UpdateStatus(capaMachine, func() {
 								capaMachine.Status.Conditions = infraConditions
-							})).Should(Succeed())
+							}), time.Second).Should(Succeed(), "failed to set infrastructure pause acknowledgement conditions")
 
 							result, err := reconciler.Reconcile(ctx, req)
 							Expect(err).NotTo(HaveOccurred())
 							Expect(result.RequeueAfter).To(BeNumerically(">", 0))
-							Eventually(k.Object(mapiMachine)).Should(HaveField("Status.AuthoritativeAPI", Equal(mapiv1beta1.MachineAuthorityMigrating)))
+							Eventually(k.Object(mapiMachine), time.Second).Should(
+								HaveField("Status.AuthoritativeAPI", Equal(mapiv1beta1.MachineAuthorityMigrating)),
+								"Machine API Machine must remain migrating until infrastructure pause is acknowledged")
 						},
 						Entry("when the condition is absent", nil),
 						Entry("when the condition is False", clusterv1beta1.Conditions{{
