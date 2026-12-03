@@ -45,14 +45,25 @@ var (
 	errPathNotFound            = errors.New("path not found in schema")
 )
 
-type crdRequirementValidator struct{}
+type crdRequirementValidator struct {
+	hostedProbe bool
+}
 
 var _ admission.Validator[*openshiftapiextensionsv1.CompatibilityRequirement] = &crdRequirementValidator{}
 
 // ValidateCreate validates a Create event for a CompatibilityRequirement.
 func (v *crdRequirementValidator) ValidateCreate(ctx context.Context, compatibilityRequirement *openshiftapiextensionsv1.CompatibilityRequirement) (admission.Warnings, error) {
-	// validateCreateOrUpdate ensures that the compatibility CRD is valid YAML.
-	return v.validateCreateOrUpdate(ctx, compatibilityRequirement)
+	warnings, err := v.validateCreateOrUpdate(ctx, compatibilityRequirement)
+
+	// The old backend rejects the same invalid embedded CRD. Mark only this
+	// dry-run denial so handoff can tell which backend handled the request.
+	if v.hostedProbe && err != nil && compatibilityRequirement.GenerateName == hostedProbeGenerateName {
+		if req, reqErr := admission.RequestFromContext(ctx); reqErr == nil && ptr.Deref(req.DryRun, false) {
+			return warnings, fmt.Errorf("%w: %w", errHostedProbeDenial, err)
+		}
+	}
+
+	return warnings, err
 }
 
 // ValidateUpdate validates an Update event for a CompatibilityRequirement.
