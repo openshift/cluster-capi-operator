@@ -303,3 +303,6 @@ require (
 	sigs.k8s.io/kube-storage-version-migrator v0.0.6-0.20230721195810-5c8923c5ff96 // indirect
 	sigs.k8s.io/structured-merge-diff/v4 v4.7.0 // indirect
 )
+
+// CVE-2026-116591
+replace github.com/klauspost/compress => github.com/openshift-sustaining/compress v1.19.2-sec.1
