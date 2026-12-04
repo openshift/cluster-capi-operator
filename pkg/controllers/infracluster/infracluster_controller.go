@@ -250,7 +250,7 @@ func (r *InfraClusterController) SetupWithManager(mgr ctrl.Manager, watchedObjec
 		r.MAPINamespace = defaultMAPINamespace
 	}
 
-	if err := ctrl.NewControllerManagedBy(mgr).
+	b := ctrl.NewControllerManagedBy(mgr).
 		Named(controllerName).
 		For(&configv1.ClusterOperator{}, builder.WithPredicates(operatorstatus.ClusterOperatorOnceOnly())).
 		// Watch the provider-specific InfraCluster object.
@@ -271,8 +271,13 @@ func (r *InfraClusterController) SetupWithManager(mgr ctrl.Manager, watchedObjec
 			&mapiv1beta1.Machine{},
 			handler.EnqueueRequestsFromMapFunc(operatorstatus.ToClusterOperator),
 			builder.WithPredicates(util.FilterNamespace(r.MAPINamespace)),
-		).
-		Complete(r); err != nil {
+		)
+
+	if r.Platform == configv1.NutanixPlatformType {
+		b = r.watchNutanixSources(b)
+	}
+
+	if err := b.Complete(r); err != nil {
 		return fmt.Errorf("failed to create controller: %w", err)
 	}
 

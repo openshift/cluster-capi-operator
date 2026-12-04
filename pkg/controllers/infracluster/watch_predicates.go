@@ -41,3 +41,10 @@ func isOwnedCInfraCluster(obj runtime.Object, namespace string) bool {
 
 	return cO.GetNamespace() == namespace
 }
+
+// namedObjectPredicate filters events to the single object with the given namespace and name.
+func namedObjectPredicate(namespace, name string) predicate.Predicate {
+	return predicate.NewPredicateFuncs(func(obj client.Object) bool {
+		return obj.GetNamespace() == namespace && obj.GetName() == name
+	})
+}
