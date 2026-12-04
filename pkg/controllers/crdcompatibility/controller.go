@@ -20,6 +20,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"time"
 
 	admissionregistrationv1 "k8s.io/api/admissionregistration/v1"
 	apiextensionsv1 "k8s.io/apiextensions-apiserver/pkg/apis/apiextensions/v1"
@@ -37,6 +38,7 @@ import (
 
 	openshiftapiextensionsv1 "github.com/openshift/api/apiextensions/v1"
 	"github.com/openshift/cluster-capi-operator/pkg/controllers/crdcompatibility/index"
+	"github.com/openshift/cluster-capi-operator/pkg/controllers/crdcompatibility/webhookconfig"
 	"github.com/openshift/library-go/pkg/operator/resource/resourceapply"
 )
 
@@ -54,6 +56,12 @@ func NewCompatibilityRequirementReconciler(client client.Client) *CompatibilityR
 	return &CompatibilityRequirementReconciler{
 		client:        client,
 		resourceCache: resourceapply.NewResourceCache(),
+		registration: webhookRegistration{
+			// Standalone keeps the generated Service references and does not wait for a probe.
+			ready:               func() bool { return true },
+			configureValidating: func(*admissionregistrationv1.ValidatingWebhookConfiguration) error { return nil },
+			configureMutating:   func(*admissionregistrationv1.MutatingWebhookConfiguration) error { return nil },
+		},
 	}
 }
 
@@ -63,6 +71,28 @@ type CompatibilityRequirementReconciler struct {
 
 	kubeClient    kubernetes.Interface
 	resourceCache resourceapply.ResourceCache
+
+	registration webhookRegistration
+}
+
+type webhookRegistration struct {
+	ready               func() bool
+	configureValidating func(*admissionregistrationv1.ValidatingWebhookConfiguration) error
+	configureMutating   func(*admissionregistrationv1.MutatingWebhookConfiguration) error
+	refreshInterval     time.Duration
+	hostedProbe         bool
+}
+
+// UseHostedWebhooks sets the hosted endpoint and gates writes on the static installation.
+// Call before SetupWithManager.
+func (r *CompatibilityRequirementReconciler) UseHostedWebhooks(endpoint *webhookconfig.Hosted, registrationsReady func() bool) {
+	r.registration = webhookRegistration{
+		ready:               registrationsReady,
+		configureValidating: endpoint.Validating,
+		configureMutating:   endpoint.Mutating,
+		refreshInterval:     webhookconfig.RefreshInterval,
+		hostedProbe:         true,
+	}
 }
 
 type controllerOption func(*builder.Builder) *builder.Builder
@@ -77,7 +107,7 @@ func (r *CompatibilityRequirementReconciler) SetupWithManager(ctx context.Contex
 	}
 
 	crdRequirementValidatorBuilder := ctrl.NewWebhookManagedBy(mgr, &openshiftapiextensionsv1.CompatibilityRequirement{}).
-		WithValidator(&crdRequirementValidator{})
+		WithValidator(&crdRequirementValidator{hostedProbe: r.registration.hostedProbe})
 
 	controllerBuilder := ctrl.NewControllerManagedBy(mgr).
 		// We don't need to reconcile deletion because we use a finalizer.

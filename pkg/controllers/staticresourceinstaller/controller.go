@@ -16,11 +16,13 @@ package staticresourceinstaller
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"io/fs"
 	"net/http"
 	"path/filepath"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	v1 "k8s.io/api/core/v1"
@@ -32,9 +34,11 @@ import (
 	ctrl "sigs.k8s.io/controller-runtime"
 	"sigs.k8s.io/controller-runtime/pkg/builder"
 	"sigs.k8s.io/controller-runtime/pkg/client"
+	"sigs.k8s.io/controller-runtime/pkg/event"
 	"sigs.k8s.io/controller-runtime/pkg/handler"
 	"sigs.k8s.io/controller-runtime/pkg/healthz"
 	"sigs.k8s.io/controller-runtime/pkg/predicate"
+	"sigs.k8s.io/controller-runtime/pkg/source"
 	k8syaml "sigs.k8s.io/yaml"
 
 	"github.com/openshift/cluster-capi-operator/pkg/util"
@@ -42,10 +46,25 @@ import (
 	"github.com/openshift/library-go/pkg/operator/resource/resourceapply"
 )
 
+var errBootstrapAssetNotFound = errors.New("bootstrap asset not found")
+
 // Assets is an interface that can be used to read assets from a filesystem.
 type Assets interface {
 	Asset(name string) ([]byte, error)
 	ReadAssets() ([]fs.DirEntry, error)
+}
+
+// Bootstrap configures an optional first asset and verification step before other assets are applied.
+type Bootstrap struct {
+	Asset  string
+	Check  func(context.Context) error
+	Verify func(context.Context) error
+	// Complete runs after the static registrations are ready. Failures are retried
+	// without blocking the dynamic registrations from reconciling.
+	Complete func(context.Context) error
+	// RetryAfter can schedule a bounded retry for a normal wait instead of backing off on an error.
+	RetryAfter      func(error) time.Duration
+	RefreshInterval time.Duration
 }
 
 type staticResourceInstallerController struct {
@@ -57,6 +76,10 @@ type staticResourceInstallerController struct {
 	resourceCache           resourceapply.ResourceCache
 	webhookReadinessChecker healthz.Checker
 	mutex                   sync.Mutex
+
+	bootstrap     *Bootstrap
+	bootstrapName string
+	ready         atomic.Bool
 }
 
 // NewStaticResourceInstallerController creates a new static resource installer controller.
@@ -66,6 +89,16 @@ func NewStaticResourceInstallerController(assets Assets, eventObjectReference v1
 		eventObjectReference: eventObjectReference,
 		resourceCache:        resourceapply.NewResourceCache(),
 	}
+}
+
+// SetBootstrap configures installation order and periodic refresh. Call before SetupWithManager.
+func (c *staticResourceInstallerController) SetBootstrap(bootstrap Bootstrap) {
+	c.bootstrap = &bootstrap
+}
+
+// Ready reports whether the initial installation has completed.
+func (c *staticResourceInstallerController) Ready() bool {
+	return c.ready.Load()
 }
 
 // SetupWithManager sets up the static resource installer controller with the given manager.
@@ -87,8 +120,14 @@ func (c *staticResourceInstallerController) SetupWithManager(ctx context.Context
 
 	c.webhookReadinessChecker = mgr.GetWebhookServer().StartedChecker()
 
-	if err := mgr.Add(initialResourceInstaller{controller: c}); err != nil {
-		return fmt.Errorf("failed to add initial resource installer: %w", err)
+	return c.setupController(mgr)
+}
+
+func (c *staticResourceInstallerController) setupController(mgr ctrl.Manager) error {
+	if c.bootstrap == nil {
+		if err := mgr.Add(initialResourceInstaller{controller: c}); err != nil {
+			return fmt.Errorf("failed to add initial resource installer: %w", err)
+		}
 	}
 
 	build := ctrl.NewControllerManagedBy(mgr).Named("static-resource-installer")
@@ -105,6 +144,20 @@ func (c *staticResourceInstallerController) SetupWithManager(ctx context.Context
 			&handler.EnqueueRequestForObject{},
 			builder.WithPredicates(objectNamePredicate(obj.GetName())),
 		)
+
+		if c.bootstrap != nil && asset == c.bootstrap.Asset {
+			// Seed the queue even when no registrations exist yet. The controller retries failed probes.
+			c.bootstrapName = obj.GetName()
+
+			events := make(chan event.GenericEvent, 1)
+			events <- event.GenericEvent{Object: obj}
+
+			build.WatchesRawSource(source.Channel(events, &handler.EnqueueRequestForObject{}))
+		}
+	}
+
+	if c.bootstrap != nil && c.bootstrapName == "" {
+		return fmt.Errorf("%w: %s", errBootstrapAssetNotFound, c.bootstrap.Asset)
 	}
 
 	if err := build.Complete(c); err != nil {
@@ -154,13 +207,71 @@ func (c *staticResourceInstallerController) Reconcile(ctx context.Context, req c
 	c.mutex.Lock()
 	defer c.mutex.Unlock()
 
+	if c.bootstrap != nil && !c.Ready() {
+		if err := c.verifyBootstrap(ctx); err != nil {
+			return c.bootstrapResult(ctx, err)
+		}
+	}
+
+	if err := c.applyAssets(ctx, c.assetNames...); err != nil {
+		return ctrl.Result{}, err
+	}
+
+	c.ready.Store(true)
+
+	if c.bootstrap != nil && c.bootstrap.Complete != nil {
+		if err := c.bootstrap.Complete(ctx); err != nil {
+			return c.bootstrapResult(ctx, fmt.Errorf("complete webhook registration handoff: %w", err))
+		}
+	}
+
+	if c.bootstrap != nil && req.Name == c.bootstrapName {
+		return ctrl.Result{RequeueAfter: c.bootstrap.RefreshInterval}, nil
+	}
+
+	return ctrl.Result{}, nil
+}
+
+func (c *staticResourceInstallerController) bootstrapResult(ctx context.Context, err error) (ctrl.Result, error) {
+	if c.bootstrap.RetryAfter != nil {
+		if after := c.bootstrap.RetryAfter(err); after > 0 {
+			ctrl.LoggerFrom(ctx).Info("Waiting for webhook registration handoff", "reason", err.Error())
+
+			return ctrl.Result{RequeueAfter: after}, nil
+		}
+	}
+
+	return ctrl.Result{}, err
+}
+
+func (c *staticResourceInstallerController) verifyBootstrap(ctx context.Context) error {
+	if err := c.webhookReadinessChecker(&http.Request{}); err != nil {
+		return fmt.Errorf("webhook server is not ready: %w", err)
+	}
+
+	if err := c.bootstrap.Check(ctx); err != nil {
+		return fmt.Errorf("webhook registration prerequisites not met: %w", err)
+	}
+
+	if err := c.applyAssets(ctx, c.bootstrap.Asset); err != nil {
+		return err
+	}
+
+	if err := c.bootstrap.Verify(ctx); err != nil {
+		return fmt.Errorf("webhook admission probe failed: %w", err)
+	}
+
+	return nil
+}
+
+func (c *staticResourceInstallerController) applyAssets(ctx context.Context, assets ...string) error {
 	results := resourceapply.ApplyDirectly(
 		ctx,
 		resourceapply.NewKubeClientHolder(c.kubeClient),
 		events.NewKubeRecorder(c.kubeClient.CoreV1().Events("default"), "static-resource-installer", &c.eventObjectReference, clock.RealClock{}),
 		c.resourceCache,
 		c.assets.Asset,
-		c.assetNames...,
+		assets...,
 	)
 
 	var errs []error
@@ -171,11 +282,7 @@ func (c *staticResourceInstallerController) Reconcile(ctx context.Context, req c
 		}
 	}
 
-	if len(errs) > 0 {
-		return ctrl.Result{}, k8serrors.NewAggregate(errs)
-	}
-
-	return ctrl.Result{}, nil
+	return k8serrors.NewAggregate(errs)
 }
 
 func assetToObject(assets Assets, asset string) (*unstructured.Unstructured, error) {
