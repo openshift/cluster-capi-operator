@@ -26,6 +26,7 @@ import (
 	"k8s.io/apimachinery/pkg/fields"
 	utilerrors "k8s.io/apimachinery/pkg/util/errors"
 	"k8s.io/apimachinery/pkg/util/validation/field"
+	"k8s.io/utils/ptr"
 	ctrl "sigs.k8s.io/controller-runtime"
 	"sigs.k8s.io/controller-runtime/pkg/builder"
 	"sigs.k8s.io/controller-runtime/pkg/client"
@@ -36,6 +37,13 @@ import (
 	"github.com/openshift/cluster-capi-operator/pkg/controllers/crdcompatibility/index"
 	"github.com/openshift/cluster-capi-operator/pkg/crdchecker"
 	"github.com/openshift/cluster-capi-operator/pkg/util"
+)
+
+const (
+	// HostedProbeAnnotation identifies a dry-run CRD check during the hosted upgrade handoff.
+	HostedProbeAnnotation = "compatibilityrequirement.operator.openshift.io/hosted-probe"
+	// HostedProbeWarning identifies a response from the hosted CRD admission handler.
+	HostedProbeWarning = "CRD admission probe reached the hosted compatibility checker"
 )
 
 var (
@@ -53,6 +61,11 @@ func NewValidator(client client.Client) *Validator {
 	return &Validator{
 		client: client,
 	}
+}
+
+// NewHostedValidator creates the validator for the hosted backend.
+func NewHostedValidator(client client.Client) *Validator {
+	return &Validator{client: client, hosted: true}
 }
 
 type controllerOption func(*builder.Builder) *builder.Builder
@@ -76,6 +89,7 @@ func (v *Validator) SetupWithManager(ctx context.Context, mgr ctrl.Manager, opts
 // Validator implements the crd validation webhook to validate a CRD for compatibility against defined CompatibilityRequirements.
 type Validator struct {
 	client client.Reader
+	hosted bool
 }
 
 var _ admission.Validator[*apiextensionsv1.CustomResourceDefinition] = &Validator{}
@@ -152,7 +166,17 @@ func (v *Validator) ValidateCreate(ctx context.Context, crd *apiextensionsv1.Cus
 
 // ValidateUpdate validates an Update event for a CustomResourceDefinition.
 func (v *Validator) ValidateUpdate(ctx context.Context, _, newObj *apiextensionsv1.CustomResourceDefinition) (admission.Warnings, error) {
-	return v.validateCreateOrUpdate(ctx, newObj)
+	warnings, err := v.validateCreateOrUpdate(ctx, newObj)
+
+	// The warning proves that the hosted handler ran. It does not change the
+	// validation decision or affect ordinary CRD updates.
+	if v.hosted && newObj.Annotations[HostedProbeAnnotation] == "true" {
+		if req, reqErr := admission.RequestFromContext(ctx); reqErr == nil && ptr.Deref(req.DryRun, false) {
+			warnings = append(warnings, HostedProbeWarning)
+		}
+	}
+
+	return warnings, err
 }
 
 // ValidateDelete validates a Delete event for a CustomResourceDefinition.
