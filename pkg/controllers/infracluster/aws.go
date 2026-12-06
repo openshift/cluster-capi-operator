@@ -20,17 +20,22 @@ import (
 	"errors"
 	"fmt"
 	"net/url"
+	"sort"
 	"strconv"
 	"strings"
 
 	"github.com/go-logr/logr"
 	cerrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/runtime"
+	"k8s.io/apimachinery/pkg/util/sets"
 	"k8s.io/klog/v2"
+	"k8s.io/utils/ptr"
 	awsv1 "sigs.k8s.io/cluster-api-provider-aws/v2/api/v1beta2"
 	clusterv1beta1 "sigs.k8s.io/cluster-api/api/core/v1beta1"
 	clusterv1 "sigs.k8s.io/cluster-api/api/core/v1beta2"
 	"sigs.k8s.io/controller-runtime/pkg/client"
+	"sigs.k8s.io/yaml"
 
 	configv1 "github.com/openshift/api/config/v1"
 	mapiv1beta1 "github.com/openshift/api/machine/v1beta1"
@@ -58,6 +63,10 @@ func (r *InfraClusterController) ensureAWSCluster(ctx context.Context, log logr.
 	if err := r.Get(ctx, client.ObjectKeyFromObject(awsCluster), awsCluster); err != nil && !cerrors.IsNotFound(err) {
 		return nil, fmt.Errorf("failed to get InfraCluster: %w", err)
 	} else if err == nil {
+		if err := r.ensureAWSClusterPublicSubnets(ctx, log, awsCluster); err != nil {
+			return nil, fmt.Errorf("failed to ensure AWSCluster public subnets: %w", err)
+		}
+
 		return awsCluster, nil
 	}
 
@@ -87,6 +96,13 @@ func (r *InfraClusterController) ensureAWSCluster(ctx context.Context, log logr.
 	if err != nil {
 		return nil, fmt.Errorf("failed to get AWSCluster: %w", err)
 	}
+
+	publicSubnetIDs, err := r.collectAWSPublicSubnetIDs(ctx)
+	if err != nil {
+		return nil, fmt.Errorf("failed to collect public subnet IDs: %w", err)
+	}
+
+	mergePublicSubnetsIntoAWSCluster(awsCluster, publicSubnetIDs)
 
 	if err := r.Create(ctx, awsCluster); err != nil {
 		return nil, fmt.Errorf("failed to create AWSCluster: %w", err)
@@ -141,6 +157,194 @@ func (r *InfraClusterController) newAWSCluster(providerSpec *mapiv1beta1.AWSMach
 	}
 
 	return target, nil
+}
+
+// ensureAWSClusterPublicSubnets ensures AWSCluster lists every subnet used by machines with
+// publicIP: true as IsPublic. CAPA refuses to launch such instances unless the subnet is present
+// on AWSCluster with IsPublic=true.
+func (r *InfraClusterController) ensureAWSClusterPublicSubnets(ctx context.Context, log logr.Logger, awsCluster *awsv1.AWSCluster) error {
+	// Only manage network.subnets when this controller owns the AWSCluster.
+	if awsCluster.Annotations[clusterv1.ManagedByAnnotation] != managedByAnnotationValueClusterCAPIOperatorInfraClusterController {
+		return nil
+	}
+
+	publicSubnetIDs, err := r.collectAWSPublicSubnetIDs(ctx)
+	if err != nil {
+		return err
+	}
+
+	if len(publicSubnetIDs) == 0 {
+		return nil
+	}
+
+	awsClusterPatchBase := awsCluster.DeepCopy()
+	if !mergePublicSubnetsIntoAWSCluster(awsCluster, publicSubnetIDs) {
+		return nil
+	}
+
+	if err := r.Patch(ctx, awsCluster, client.MergeFrom(awsClusterPatchBase)); err != nil {
+		return fmt.Errorf("failed to patch AWSCluster public subnets: %w", err)
+	}
+
+	log.Info("Updated AWSCluster with public subnets required by machines with publicIP", "subnets", publicSubnetIDs)
+
+	return nil
+}
+
+// collectAWSPublicSubnetIDs returns the unique set of subnet IDs referenced by MAPI and CAPI
+// machine configs that request a public IP.
+func (r *InfraClusterController) collectAWSPublicSubnetIDs(ctx context.Context) ([]string, error) {
+	subnetIDs := sets.New[string]()
+
+	if err := r.collectPublicSubnetIDsFromMAPIMachines(ctx, subnetIDs); err != nil {
+		return nil, err
+	}
+
+	if err := r.collectPublicSubnetIDsFromMAPIMachineSets(ctx, subnetIDs); err != nil {
+		return nil, err
+	}
+
+	if err := r.collectPublicSubnetIDsFromAWSMachines(ctx, subnetIDs); err != nil {
+		return nil, err
+	}
+
+	if err := r.collectPublicSubnetIDsFromAWSMachineTemplates(ctx, subnetIDs); err != nil {
+		return nil, err
+	}
+
+	result := sets.List(subnetIDs)
+	sort.Strings(result)
+
+	return result, nil
+}
+
+func (r *InfraClusterController) collectPublicSubnetIDsFromMAPIMachines(ctx context.Context, subnetIDs sets.Set[string]) error {
+	machineList := &mapiv1beta1.MachineList{}
+	if err := r.List(ctx, machineList, client.InNamespace(r.MAPINamespace)); err != nil {
+		return fmt.Errorf("failed to list Machine API machines: %w", err)
+	}
+
+	for i := range machineList.Items {
+		providerSpec, err := unmarshalAWSMAPIProviderSpec(machineList.Items[i].Spec.ProviderSpec.Value)
+		if err != nil {
+			return fmt.Errorf("failed to unmarshal providerSpec for Machine API machine %q: %w", machineList.Items[i].Name, err)
+		}
+
+		addPublicSubnetIDFromMAPIProviderSpec(subnetIDs, providerSpec)
+	}
+
+	return nil
+}
+
+func (r *InfraClusterController) collectPublicSubnetIDsFromMAPIMachineSets(ctx context.Context, subnetIDs sets.Set[string]) error {
+	machineSetList := &mapiv1beta1.MachineSetList{}
+	if err := r.List(ctx, machineSetList, client.InNamespace(r.MAPINamespace)); err != nil {
+		return fmt.Errorf("failed to list Machine API machinesets: %w", err)
+	}
+
+	for i := range machineSetList.Items {
+		providerSpec, err := unmarshalAWSMAPIProviderSpec(machineSetList.Items[i].Spec.Template.Spec.ProviderSpec.Value)
+		if err != nil {
+			return fmt.Errorf("failed to unmarshal providerSpec for Machine API machineset %q: %w", machineSetList.Items[i].Name, err)
+		}
+
+		addPublicSubnetIDFromMAPIProviderSpec(subnetIDs, providerSpec)
+	}
+
+	return nil
+}
+
+func (r *InfraClusterController) collectPublicSubnetIDsFromAWSMachines(ctx context.Context, subnetIDs sets.Set[string]) error {
+	awsMachineList := &awsv1.AWSMachineList{}
+	if err := r.List(ctx, awsMachineList, client.InNamespace(r.CAPINamespace)); err != nil {
+		return fmt.Errorf("failed to list Cluster API AWSMachines: %w", err)
+	}
+
+	for i := range awsMachineList.Items {
+		addPublicSubnetIDFromCAPIMachineSpec(subnetIDs, &awsMachineList.Items[i].Spec)
+	}
+
+	return nil
+}
+
+func (r *InfraClusterController) collectPublicSubnetIDsFromAWSMachineTemplates(ctx context.Context, subnetIDs sets.Set[string]) error {
+	awsMachineTemplateList := &awsv1.AWSMachineTemplateList{}
+	if err := r.List(ctx, awsMachineTemplateList, client.InNamespace(r.CAPINamespace)); err != nil {
+		return fmt.Errorf("failed to list Cluster API AWSMachineTemplates: %w", err)
+	}
+
+	for i := range awsMachineTemplateList.Items {
+		addPublicSubnetIDFromCAPIMachineSpec(subnetIDs, &awsMachineTemplateList.Items[i].Spec.Template.Spec)
+	}
+
+	return nil
+}
+
+func unmarshalAWSMAPIProviderSpec(raw *runtime.RawExtension) (*mapiv1beta1.AWSMachineProviderConfig, error) {
+	if raw == nil || len(raw.Raw) == 0 {
+		return &mapiv1beta1.AWSMachineProviderConfig{}, nil
+	}
+
+	providerSpec := &mapiv1beta1.AWSMachineProviderConfig{}
+	if err := yaml.Unmarshal(raw.Raw, providerSpec); err != nil {
+		return nil, fmt.Errorf("unable to unmarshal AWS providerSpec: %w", err)
+	}
+
+	return providerSpec, nil
+}
+
+func addPublicSubnetIDFromMAPIProviderSpec(subnetIDs sets.Set[string], providerSpec *mapiv1beta1.AWSMachineProviderConfig) {
+	if providerSpec == nil || !ptr.Deref(providerSpec.PublicIP, false) {
+		return
+	}
+
+	if providerSpec.Subnet.ID == nil || *providerSpec.Subnet.ID == "" {
+		return
+	}
+
+	subnetIDs.Insert(*providerSpec.Subnet.ID)
+}
+
+func addPublicSubnetIDFromCAPIMachineSpec(subnetIDs sets.Set[string], spec *awsv1.AWSMachineSpec) {
+	if spec == nil || !ptr.Deref(spec.PublicIP, false) {
+		return
+	}
+
+	if spec.Subnet == nil || spec.Subnet.ID == nil || *spec.Subnet.ID == "" {
+		return
+	}
+
+	subnetIDs.Insert(*spec.Subnet.ID)
+}
+
+// mergePublicSubnetsIntoAWSCluster adds the given subnet IDs to awsCluster.Spec.NetworkSpec.Subnets
+// with IsPublic=true. Existing entries are preserved; matching IDs are marked public.
+// Returns true when the AWSCluster was modified.
+func mergePublicSubnetsIntoAWSCluster(awsCluster *awsv1.AWSCluster, publicSubnetIDs []string) bool {
+	if len(publicSubnetIDs) == 0 {
+		return false
+	}
+
+	changed := false
+
+	for _, subnetID := range publicSubnetIDs {
+		if existing := awsCluster.Spec.NetworkSpec.Subnets.FindByID(subnetID); existing != nil {
+			if !existing.IsPublic {
+				existing.IsPublic = true
+				changed = true
+			}
+
+			continue
+		}
+
+		awsCluster.Spec.NetworkSpec.Subnets = append(awsCluster.Spec.NetworkSpec.Subnets, awsv1.SubnetSpec{
+			ID:       subnetID,
+			IsPublic: true,
+		})
+		changed = true
+	}
+
+	return changed
 }
 
 func (r *InfraClusterController) getAWSMAPIProviderSpec(ctx context.Context, cl client.Client) (*mapiv1beta1.AWSMachineProviderConfig, error) {
