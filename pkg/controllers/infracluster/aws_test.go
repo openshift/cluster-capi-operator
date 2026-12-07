@@ -20,7 +20,6 @@ import (
 
 	. "github.com/onsi/ginkgo/v2"
 	. "github.com/onsi/gomega"
-	"k8s.io/apimachinery/pkg/util/sets"
 	"k8s.io/utils/ptr"
 	awsv1 "sigs.k8s.io/cluster-api-provider-aws/v2/api/v1beta2"
 	clusterv1 "sigs.k8s.io/cluster-api/api/core/v1beta2"
@@ -40,96 +39,13 @@ import (
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 )
 
-var _ = Describe("mergePublicSubnetsIntoAWSCluster", func() {
-	DescribeTable("should merge public subnet IDs into AWSCluster",
-		func(existing awsv1.Subnets, publicSubnetIDs []string, expectChanged bool, expected awsv1.Subnets) {
-			awsCluster := &awsv1.AWSCluster{}
-			awsCluster.Spec.NetworkSpec.Subnets = existing
-
-			changed := mergePublicSubnetsIntoAWSCluster(awsCluster, publicSubnetIDs)
-
-			Expect(changed).To(Equal(expectChanged))
-			Expect(awsCluster.Spec.NetworkSpec.Subnets).To(Equal(expected))
-		},
-		Entry("adds missing public subnets",
-			awsv1.Subnets{},
-			[]string{"subnet-public-a"},
-			true,
-			awsv1.Subnets{{ID: "subnet-public-a", IsPublic: true}},
-		),
-		Entry("marks an existing private subnet as public",
-			awsv1.Subnets{{ID: "subnet-public-a", IsPublic: false}},
-			[]string{"subnet-public-a"},
-			true,
-			awsv1.Subnets{{ID: "subnet-public-a", IsPublic: true}},
-		),
-		Entry("preserves unrelated subnets and skips already-public matches",
-			awsv1.Subnets{
-				{ID: "subnet-private-a", IsPublic: false},
-				{ID: "subnet-public-a", IsPublic: true},
-			},
-			[]string{"subnet-public-a", "subnet-public-b"},
-			true,
-			awsv1.Subnets{
-				{ID: "subnet-private-a", IsPublic: false},
-				{ID: "subnet-public-a", IsPublic: true},
-				{ID: "subnet-public-b", IsPublic: true},
-			},
-		),
-		Entry("returns false when nothing needs changing",
-			awsv1.Subnets{{ID: "subnet-public-a", IsPublic: true}},
-			[]string{"subnet-public-a"},
-			false,
-			awsv1.Subnets{{ID: "subnet-public-a", IsPublic: true}},
-		),
-		Entry("returns false when no public subnet IDs are provided",
-			awsv1.Subnets{{ID: "subnet-private-a", IsPublic: false}},
-			nil,
-			false,
-			awsv1.Subnets{{ID: "subnet-private-a", IsPublic: false}},
-		),
-	)
-})
-
-var _ = Describe("addPublicSubnetID helpers", func() {
-	It("should collect subnet IDs from Machine API provider specs with publicIp true", func() {
-		subnetIDs := sets.New[string]()
-
-		addPublicSubnetIDFromMAPIProviderSpec(subnetIDs, &mapiv1beta1.AWSMachineProviderConfig{
-			PublicIP: ptr.To(true),
-			Subnet:   mapiv1beta1.AWSResourceReference{ID: ptr.To("subnet-mapi")},
-		})
-		addPublicSubnetIDFromMAPIProviderSpec(subnetIDs, &mapiv1beta1.AWSMachineProviderConfig{
-			PublicIP: ptr.To(false),
-			Subnet:   mapiv1beta1.AWSResourceReference{ID: ptr.To("subnet-private")},
-		})
-		addPublicSubnetIDFromMAPIProviderSpec(subnetIDs, &mapiv1beta1.AWSMachineProviderConfig{
-			PublicIP: ptr.To(true),
-			Subnet:   mapiv1beta1.AWSResourceReference{Filters: []mapiv1beta1.Filter{{Name: "tag:Name", Values: []string{"ignored"}}}},
-		})
-
-		Expect(sets.List(subnetIDs)).To(Equal([]string{"subnet-mapi"}))
-	})
-
-	It("should collect subnet IDs from Cluster API machine specs with publicIP true", func() {
-		subnetIDs := sets.New[string]()
-
-		addPublicSubnetIDFromCAPIMachineSpec(subnetIDs, &awsv1.AWSMachineSpec{
-			PublicIP: ptr.To(true),
-			Subnet:   &awsv1.AWSResourceReference{ID: ptr.To("subnet-capi")},
-		})
-		addPublicSubnetIDFromCAPIMachineSpec(subnetIDs, &awsv1.AWSMachineSpec{
-			PublicIP: ptr.To(true),
-		})
-
-		Expect(sets.List(subnetIDs)).To(Equal([]string{"subnet-capi"}))
-	})
-})
-
 var _ = Describe("AWSCluster public subnet sync", func() {
 	const (
-		publicSubnetID = "subnet-0ee6178f764350927"
-		ocpInfraName   = "test-aws-public-subnet-cluster"
+		publicSubnetID         = "subnet-0ee6178f764350927"
+		publicSubnetFilterName = "cluster-subnet-public-us-east-1a"
+		controlPlaneSubnetID   = "aws-subnet-12345678"
+		trustedVPCID           = "vpc-trusted"
+		ocpInfraName           = "test-aws-public-subnet-cluster"
 	)
 
 	var (
@@ -139,6 +55,7 @@ var _ = Describe("AWSCluster public subnet sync", func() {
 		capiNamespace *corev1.Namespace
 		mapiNamespace *corev1.Namespace
 		awsCluster    *awsv1.AWSCluster
+		fakeEC2       *fakeEC2Client
 	)
 
 	BeforeEach(func() {
@@ -167,6 +84,7 @@ var _ = Describe("AWSCluster public subnet sync", func() {
 		mustPatchAWSInfraClusterReadiness(awsCluster.DeepCopy(), true)
 
 		// Ensure CPMS exists so reconciles that recreate AWSCluster can succeed if needed.
+		// Default AWS provider spec subnet filter tag:Name=aws-subnet-12345678 is used for VPC discovery.
 		machineTemplateBuilder := mapiv1resourcebuilder.OpenShiftMachineV1Beta1Template().WithProviderSpecBuilder(
 			mapiv1beta1resourcebuilder.AWSProviderSpec().WithLoadBalancers([]mapiv1beta1.LoadBalancerReference{
 				{Name: ocpInfraName + "-int", Type: mapiv1beta1.NetworkLoadBalancerType},
@@ -179,9 +97,49 @@ var _ = Describe("AWSCluster public subnet sync", func() {
 			Build()
 		Expect(cl.Create(ctx, cpms)).To(Succeed())
 
+		fakeEC2 = &fakeEC2Client{
+			subnets: []awsSubnetInfo{
+				{
+					ID:               controlPlaneSubnetID,
+					VPCID:            trustedVPCID,
+					AvailabilityZone: "us-east-1a",
+				},
+				{
+					ID:               publicSubnetID,
+					VPCID:            trustedVPCID,
+					AvailabilityZone: "us-east-1a",
+				},
+				{
+					ID:               publicSubnetFilterName,
+					VPCID:            trustedVPCID,
+					AvailabilityZone: "us-east-1a",
+				},
+			},
+			routeTables: []awsRouteTable{
+				{
+					ID:        "rtb-public",
+					SubnetIDs: []string{publicSubnetID, publicSubnetFilterName},
+					Routes: []awsRoute{{
+						DestinationCIDR: "0.0.0.0/0",
+						GatewayID:       "igw-1234567890",
+						State:           "active",
+					}},
+				},
+				{
+					ID:     "rtb-main",
+					IsMain: true,
+					Routes: []awsRoute{{
+						DestinationCIDR: "0.0.0.0/0",
+						GatewayID:       "nat-private",
+						State:           "active",
+					}},
+				},
+			},
+		}
+
 		mgrCtx, mgrCancel = context.WithCancel(context.Background())
 		mgrDone = make(chan struct{})
-		startManager(mgrCtx, mgrDone, ocpInfraAWS, capiNamespace.Name, mapiNamespace.Name)
+		startManager(mgrCtx, mgrDone, ocpInfraAWS, capiNamespace.Name, mapiNamespace.Name, fakeEC2)
 	})
 
 	AfterEach(func() {
@@ -191,7 +149,7 @@ var _ = Describe("AWSCluster public subnet sync", func() {
 		testutils.CleanupResources(Default, ctx, cfg, cl, mapiNamespace.Name, &mapiv1beta1.Machine{}, &mapiv1beta1.MachineSet{}, &mapiv1.ControlPlaneMachineSet{})
 	})
 
-	Context("when a Machine API machineset requests publicIp", func() {
+	Context("when a Machine API machineset requests publicIp with an explicit subnet ID", func() {
 		BeforeEach(func() {
 			machineSet := mapiv1beta1resourcebuilder.MachineSet().
 				AsWorker().
@@ -207,11 +165,44 @@ var _ = Describe("AWSCluster public subnet sync", func() {
 			Expect(cl.Create(ctx, machineSet)).To(Succeed())
 		})
 
-		It("should add the subnet to AWSCluster with isPublic true", func() {
+		It("should add the verified public subnet to AWSCluster", func() {
 			Eventually(komega.Object(awsCluster)).Should(HaveField(
 				"Spec.NetworkSpec.Subnets",
 				ContainElement(SatisfyAll(
 					HaveField("ID", Equal(publicSubnetID)),
+					HaveField("IsPublic", BeTrue()),
+				)),
+			))
+		})
+	})
+
+	Context("when a Machine API machineset requests publicIp with subnet filters", func() {
+		BeforeEach(func() {
+			machineSet := mapiv1beta1resourcebuilder.MachineSet().
+				AsWorker().
+				WithNamespace(mapiNamespace.Name).
+				WithName("worker-public-filter").
+				WithProviderSpecBuilder(
+					mapiv1beta1resourcebuilder.AWSProviderSpec().
+						WithPublicIP(ptr.To(true)).
+						WithAvailabilityZone("us-east-1a").
+						WithSubnet(mapiv1beta1.AWSResourceReference{
+							Filters: []mapiv1beta1.Filter{{
+								Name:   "tag:Name",
+								Values: []string{publicSubnetFilterName},
+							}},
+						}).
+						WithLoadBalancers(nil),
+				).
+				Build()
+			Expect(cl.Create(ctx, machineSet)).To(Succeed())
+		})
+
+		It("should resolve the filter and add the verified public subnet to AWSCluster", func() {
+			Eventually(komega.Object(awsCluster)).Should(HaveField(
+				"Spec.NetworkSpec.Subnets",
+				ContainElement(SatisfyAll(
+					HaveField("ID", Equal(publicSubnetFilterName)),
 					HaveField("IsPublic", BeTrue()),
 				)),
 			))
@@ -229,7 +220,7 @@ var _ = Describe("AWSCluster public subnet sync", func() {
 			Expect(cl.Create(ctx, template)).To(Succeed())
 		})
 
-		It("should add the subnet to AWSCluster with isPublic true", func() {
+		It("should add the verified public subnet to AWSCluster", func() {
 			Eventually(komega.Object(awsCluster)).Should(HaveField(
 				"Spec.NetworkSpec.Subnets",
 				ContainElement(SatisfyAll(
@@ -262,12 +253,12 @@ var _ = Describe("AWSCluster public subnet sync", func() {
 			Expect(cl.Create(ctx, machineSet)).To(Succeed())
 		})
 
-		It("should mark the existing subnet as public", func() {
-			Eventually(komega.Object(awsCluster)).Should(HaveField(
+		It("should leave the existing private entry unchanged", func() {
+			Consistently(komega.Object(awsCluster)).Should(HaveField(
 				"Spec.NetworkSpec.Subnets",
 				ConsistOf(SatisfyAll(
 					HaveField("ID", Equal(publicSubnetID)),
-					HaveField("IsPublic", BeTrue()),
+					HaveField("IsPublic", BeFalse()),
 				)),
 			))
 		})

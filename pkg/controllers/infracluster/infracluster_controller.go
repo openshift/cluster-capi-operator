@@ -28,6 +28,7 @@ import (
 	"k8s.io/apimachinery/pkg/runtime"
 
 	"k8s.io/client-go/rest"
+	"k8s.io/client-go/tools/record"
 	awsv1 "sigs.k8s.io/cluster-api-provider-aws/v2/api/v1beta2"
 	clusterv1 "sigs.k8s.io/cluster-api/api/core/v1beta2"
 	ctrl "sigs.k8s.io/controller-runtime"
@@ -70,10 +71,14 @@ type InfraClusterController struct {
 	client.Client
 	Scheme        *runtime.Scheme
 	RestCfg       *rest.Config
+	Recorder      record.EventRecorder
 	Platform      configv1.PlatformType
 	Infra         *configv1.Infrastructure
 	MAPINamespace string
 	CAPINamespace string
+	// AWSEC2Client is an optional EC2 client used to resolve and verify public subnets.
+	// Tests inject a fake; production builds one from AWS credentials secrets when needed.
+	AWSEC2Client awsEC2Client
 }
 
 // Reconcile reconciles the cluster-api ClusterOperator object.
@@ -242,6 +247,10 @@ func (r *InfraClusterController) SetupWithManager(mgr ctrl.Manager, watchedObjec
 
 	if r.MAPINamespace == "" {
 		r.MAPINamespace = defaultMAPINamespace
+	}
+
+	if r.Recorder == nil {
+		r.Recorder = mgr.GetEventRecorderFor(controllerName)
 	}
 
 	controllerBuilder := ctrl.NewControllerManagedBy(mgr).
