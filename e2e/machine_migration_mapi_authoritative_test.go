@@ -208,6 +208,9 @@ var _ = Describe("[sig-cluster-lifecycle][OCPFeatureGate:MachineAPIMigration] Ma
 				infraMachine := getInfraMachineRef(newCapiMachine)
 
 				By("Deleting MAPI machine and verifying mirrors are removed")
+				if platform == configv1.VSpherePlatformType {
+					Expect(cleanupVSphereRoundTripWithRecovery(ctx, cl, newMapiMachine, newCapiMachine, infraMachine, findProviderVM(infraMachine))).To(Succeed(), "the migration round trip must succeed")
+				}
 				Expect(mapiframework.DeleteMachines(ctx, cl, newMapiMachine)).To(Succeed())
 				mapiframework.WaitForMachinesDeleted(cl, newMapiMachine)
 				verifyResourceRemoved(newMapiMachine)

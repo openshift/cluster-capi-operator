@@ -1119,6 +1119,11 @@ func (r *MachineSyncReconciler) reconcileMAPItoCAPIMachineDeletion(ctx context.C
 
 		for _, finalizer := range finalizers {
 			if strings.HasSuffix(finalizer, capiInfraCommonFinalizerSuffix) {
+				// TODO(OCPBUGS-153275): Drop this warning once the CAPV #4356 cleanup fix ships in OpenShift.
+				if r.Platform == configv1.VSpherePlatformType {
+					logger.Info("Warning: removing a vSphere infrastructure machine finalizer may leave VSphereVM cleanup incomplete; see OCPBUGS-153275 and CAPV #4356", "finalizer", finalizer)
+				}
+
 				logger.Info("Removing Cluster API infra machine specific finalizer")
 
 				if changed, err := util.RemoveFinalizer(ctx, r.Client, infraMachine, finalizer); err != nil {
