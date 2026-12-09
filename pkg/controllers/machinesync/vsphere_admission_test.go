@@ -167,12 +167,12 @@ var _ = Describe("Unsupported vSphere fields admission", Ordered, func() {
 		obj.SetFinalizers([]string{"test.openshift.io/legacy-cleanup"})
 		Expect(k8sClient.Update(ctx, obj, client.DryRunAll)).To(Succeed(), "finalizer-only dry-run update of legacy %s must succeed", obj.GetKind())
 
-		Expect(k8sClient.Update(ctx, obj)).To(Succeed(), "failed to add a test finalizer to legacy %s", obj.GetKind())
 		DeferCleanup(func() {
 			Expect(k8sClient.Get(ctx, client.ObjectKeyFromObject(original), obj)).To(Succeed(), "failed to read legacy %s for cleanup", obj.GetKind())
 			obj.SetFinalizers(nil)
 			Expect(k8sClient.Update(ctx, obj)).To(Succeed(), "failed to clean up legacy %s test finalizer", obj.GetKind())
 		})
+		Expect(k8sClient.Update(ctx, obj)).To(Succeed(), "failed to add a test finalizer to legacy %s", obj.GetKind())
 		obj.SetFinalizers(nil)
 		Expect(k8sClient.Update(ctx, obj)).To(Succeed(), "finalizer removal from legacy %s must succeed without cloneMode", obj.GetKind())
 	},
@@ -245,7 +245,7 @@ var _ = Describe("Unsupported vSphere fields admission", Ordered, func() {
 			Eventually(func(g Gomega) {
 				g.Expect(warningClient.Create(ctx, obj, client.DryRunAll)).To(Succeed(), "a supported macAddr field must be admitted")
 				g.Expect(warnings.Messages()).To(ContainElement(ContainSubstring("macAddr is not yet supported")), "an accepted macAddr must warn that it is not yet honored")
-			}, setupTimeout).Should(Succeed())
+			}, setupTimeout).Should(Succeed(), "the warning recorder must observe the accepted macAddr")
 		}
 	})
 
@@ -523,7 +523,7 @@ var _ = Describe("Unsupported vSphere fields admission", Ordered, func() {
 			sentinel := obj.DeepCopy()
 			sentinel.SetName("")
 			sentinel.SetResourceVersion("")
-			Eventually(func() error { return k8sClient.Create(ctx, sentinel, client.DryRunAll) }, setupTimeout).Should(MatchError(ContainSubstring("storagePolicyName is not supported")))
+			Eventually(func() error { return k8sClient.Create(ctx, sentinel, client.DryRunAll) }, setupTimeout).Should(MatchError(ContainSubstring("storagePolicyName is not supported")), "the policy must deny new unsupported specs")
 
 			obj.SetAPIVersion("infrastructure.cluster.x-k8s.io/v1beta1")
 			Expect(k8sClient.Get(ctx, client.ObjectKeyFromObject(obj), obj)).To(Succeed(), "failed to read legacy Machine as v1beta1")
