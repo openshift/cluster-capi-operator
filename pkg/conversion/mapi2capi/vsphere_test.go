@@ -223,6 +223,20 @@ var _ = Describe("mapi2capi vSphere conversion", func() {
 			expectedWarnings: []string{},
 		}),
 
+		Entry("With duplicate data disk names", vsphereMAPI2CAPIConversionInput{
+			machineBuilder: machinebuilder.Machine().WithProviderSpec(mapiv1beta1.ProviderSpec{
+				Value: mustConvertVSphereProviderSpecToRawExtension(&mapiv1beta1.VSphereMachineProviderSpec{
+					Template:  "test-template",
+					DataDisks: []mapiv1beta1.VSphereDisk{{Name: "disk1", SizeGiB: 100}, {Name: "disk1", SizeGiB: 200}},
+				}),
+			}),
+			infra: infra,
+			expectedErrors: []string{
+				"spec.providerSpec.value.dataDisks[1].name: Invalid value: \"disk1\": data disk name duplicates dataDisks[0]",
+			},
+			expectedWarnings: []string{},
+		}),
+
 		// Data Disk Tests.
 		Entry("With data disk - thin provisioning", vsphereMAPI2CAPIConversionInput{
 			machineBuilder: machinebuilder.Machine().WithProviderSpec(mapiv1beta1.ProviderSpec{
@@ -903,7 +917,9 @@ var _ = Describe("mapi2capi vSphere conversion", func() {
 
 			if expectWarning {
 				Expect(warns).To(HaveLen(1), "a workspace outside the configured vCenter must warn")
-				Expect(warns[0]).To(ContainSubstring("vc-a.example.com"), "the warning must name the unreachable endpoint")
+				Expect(warns[0]).To(ContainSubstring("the workspace server is not the vCenter"), "the warning must describe the mismatch")
+				Expect(warns[0]).NotTo(ContainSubstring("vc-a.example.com"), "the warning must not expose the configured vCenter")
+				Expect(warns[0]).NotTo(ContainSubstring("vc-b.example.com"), "the warning must not expose the workspace server")
 
 				return
 			}

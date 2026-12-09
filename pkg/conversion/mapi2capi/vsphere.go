@@ -616,7 +616,16 @@ func convertVSphereDataDisksMAPIToCAPI(fldPath *field.Path, mapiDisks []mapiv1be
 	}
 
 	capiDisks := make([]vspherev1.VSphereDisk, len(mapiDisks))
+	seenNames := make(map[string]int, len(mapiDisks))
+
 	for i, disk := range mapiDisks {
+		if first, duplicate := seenNames[disk.Name]; duplicate {
+			// CAPV declares dataDisks as a list map keyed by name, so a repeated name is rejected on create.
+			errs = append(errs, field.Invalid(fldPath.Index(i).Child("name"), disk.Name, fmt.Sprintf("data disk name duplicates dataDisks[%d]", first)))
+		} else {
+			seenNames[disk.Name] = i
+		}
+
 		if disk.SizeGiB < 1 || disk.SizeGiB > 16384 {
 			errs = append(errs, field.Invalid(fldPath.Index(i).Child("sizeGiB"), disk.SizeGiB, "data disk size must be between 1 and 16384 GiB"))
 		}
@@ -677,7 +686,7 @@ func (m *vSphereMachineAndInfra) workspaceServerWarning(server string) string {
 		return ""
 	}
 
-	return fmt.Sprintf("the workspace server %q is not the vCenter %q the Cluster API cluster identity is configured for; CAPV will use those credentials against %q", server, vCenters[0].Server, server)
+	return "the workspace server is not the vCenter the Cluster API cluster identity is configured for; CAPV will use those credentials against the workspace server"
 }
 
 // convertVSphereCloneModeMAPIToCAPI converts MAPI vSphere CloneMode to CAPI vSphere CloneMode.
