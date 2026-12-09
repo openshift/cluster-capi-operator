@@ -433,6 +433,10 @@ func (m *vSphereMachineAndInfra) toVSphereMachine(providerSpec mapiv1beta1.VSphe
 		// VMGroup - MAPI-specific field for vm-host group based zoning, not supported in CAPV.
 	}
 
+	if warning := m.workspaceServerWarning(spec.Server); warning != "" {
+		warnings = append(warnings, warning)
+	}
+
 	// A folder is addressed relative to a datacenter, and the CAPV policy requires "/<datacenter>/vm/".
 	// CAPV's wildcard default cannot resolve such a folder, so reject the pair instead of losing the folder.
 	if spec.Datacenter == "" && spec.Folder != "" {
@@ -661,6 +665,21 @@ func isVSpherePowerState(state string) bool {
 	}
 }
 
+// workspaceServerWarning reports a workspace endpoint that the Cluster API cluster identity may not authenticate,
+// because the identity only carries the credentials of the first vCenter.
+func (m *vSphereMachineAndInfra) workspaceServerWarning(server string) string {
+	if m.infrastructure == nil || m.infrastructure.Spec.PlatformSpec.VSphere == nil {
+		return ""
+	}
+
+	vCenters := m.infrastructure.Spec.PlatformSpec.VSphere.VCenters
+	if len(vCenters) == 0 || server == "" || server == vCenters[0].Server {
+		return ""
+	}
+
+	return fmt.Sprintf("the workspace server %q is not the vCenter %q the Cluster API cluster identity is configured for; CAPV will use those credentials against %q", server, vCenters[0].Server, server)
+}
+
 // convertVSphereCloneModeMAPIToCAPI converts MAPI vSphere CloneMode to CAPI vSphere CloneMode.
 func convertVSphereCloneModeMAPIToCAPI(mapiMode mapiv1beta1.CloneMode) vspherev1.CloneMode {
 	switch mapiMode {
@@ -694,7 +713,8 @@ func convertMAPIMachineStatusToVSphereMachineStatus(mapiMachine *mapiv1beta1.Mac
 
 	// Use the same provisioning evidence as the core Cluster API Machine, independently of VM power.
 	ready := ptr.Deref(deriveCAPIInfrastructureProvisionedFromMAPI(mapiMachine), false)
-	if mapiMachine.Status.Phase == nil {
+	// An empty phase is equivalent to an unset phase, as the reverse converter maps both to nil.
+	if ptr.Deref(mapiMachine.Status.Phase, "") == "" {
 		// Without a Machine API phase, provisioning evidence comes from the creation condition, which Cluster API
 		// derives from CAPV readiness. The synthetic instance state remains the fallback for Machines that predate it.
 		if creationStatus, found := mapiMachineCreationCondition(mapiProviderStatus); found {

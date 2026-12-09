@@ -868,6 +868,52 @@ var _ = Describe("mapi2capi vSphere conversion", func() {
 			Entry("unknown creation condition is not ready", metav1.ConditionUnknown, false),
 		)
 
+		It("should treat an empty phase as an absent phase when deriving readiness", func() {
+			providerStatus := mapiv1beta1.VSphereMachineProviderStatus{
+				InstanceState: ptr.To("poweredOff"),
+				Conditions:    []metav1.Condition{{Type: string(mapiv1beta1.MachineCreation), Status: metav1.ConditionTrue}},
+			}
+
+			raw, err := json.Marshal(providerStatus)
+			Expect(err).NotTo(HaveOccurred(), "the provider status must encode")
+
+			machine := &mapiv1beta1.Machine{Status: mapiv1beta1.MachineStatus{Phase: ptr.To(""), ProviderStatus: &runtime.RawExtension{Raw: raw}}}
+			status, errs := convertMAPIMachineStatusToVSphereMachineStatus(machine)
+			Expect(errs).To(BeEmpty(), "the Machine status must convert")
+			Expect(status.Ready).To(BeTrue(), "an empty phase is absent, so the creation condition decides readiness")
+		})
+
+		DescribeTable("should warn when the workspace server is not the vCenter of the cluster identity", func(configuredServer string, expectWarning bool) {
+			providerSpec := mapiv1beta1.ProviderSpec{
+				Value: mustConvertVSphereProviderSpecToRawExtension(&mapiv1beta1.VSphereMachineProviderSpec{
+					Template:  "test-template",
+					Workspace: &mapiv1beta1.Workspace{Server: "vc-a.example.com", Datacenter: "dc1"},
+				}),
+			}
+
+			clusterInfra := &configv1.Infrastructure{
+				Spec: configv1.InfrastructureSpec{PlatformSpec: configv1.PlatformSpec{VSphere: &configv1.VSpherePlatformSpec{
+					VCenters: []configv1.VSpherePlatformVCenterSpec{{Server: configuredServer}},
+				}}},
+				Status: configv1.InfrastructureStatus{InfrastructureName: "sample-cluster-name"},
+			}
+
+			_, _, warns, err := FromVSphereMachineAndInfra(vsphereMAPIMachineBase.WithProviderSpec(providerSpec).Build(), clusterInfra).ToMachineAndInfrastructureMachine()
+			Expect(err).NotTo(HaveOccurred(), "the Machine must convert")
+
+			if expectWarning {
+				Expect(warns).To(HaveLen(1), "a workspace outside the configured vCenter must warn")
+				Expect(warns[0]).To(ContainSubstring("vc-a.example.com"), "the warning must name the unreachable endpoint")
+
+				return
+			}
+
+			Expect(warns).To(BeEmpty(), "a workspace on the configured vCenter must not warn")
+		},
+			Entry("workspace server differs from the configured vCenter", "vc-b.example.com", true),
+			Entry("workspace server matches the configured vCenter", "vc-a.example.com", false),
+		)
+
 		It("should not treat a power observation as provisioning evidence", func() {
 			providerStatus := mapiv1beta1.VSphereMachineProviderStatus{InstanceState: ptr.To("poweredOn")}
 			raw, err := json.Marshal(providerStatus)
