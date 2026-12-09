@@ -784,10 +784,20 @@ var _ = Describe("vSphere provisioning readiness", func() {
 		Entry("asynchronous provisioning is not complete despite creation success", ptr.To(mapiv1beta1.PhaseProvisioning), "poweredOn", false),
 		Entry("phase overrides stale synthetic ready", ptr.To(mapiv1beta1.PhaseProvisioning), "ready", false),
 		Entry("failed Machine", ptr.To(mapiv1beta1.PhaseFailed), "poweredOn", false),
-		Entry("missing evidence", (*string)(nil), "poweredOn", false),
+		Entry("phase-less provisioning follows creation success, not power", (*string)(nil), "poweredOff", true),
 		Entry("legacy synthetic bridge without phase", (*string)(nil), "ready", true),
 	)
 
+	It("should not treat a power observation as provisioning evidence", func() {
+		providerStatus := mapiv1beta1.VSphereMachineProviderStatus{InstanceState: ptr.To("poweredOn")}
+		raw, err := json.Marshal(providerStatus)
+		Expect(err).NotTo(HaveOccurred(), "the provider status must encode")
+
+		machine := &mapiv1beta1.Machine{Status: mapiv1beta1.MachineStatus{ProviderStatus: &runtime.RawExtension{Raw: raw}}}
+		status, errs := convertMAPIMachineStatusToVSphereMachineStatus(machine)
+		Expect(errs).To(BeEmpty(), "the Machine status must convert")
+		Expect(status.Ready).To(BeFalse(), "a running instance without creation evidence is not provisioned")
+	})
 })
 
 var _ = Describe("vSphere status bridge characterization", func() {
@@ -824,8 +834,7 @@ var _ = Describe("vSphere status bridge characterization", func() {
 		Expect(err).NotTo(HaveOccurred(), "the Machine must convert back to Cluster API")
 		Expect(warnings).To(BeEmpty(), "the reverse conversion must not warn")
 		Expect(returnedObject).To(BeAssignableToTypeOf(&vspherev1.VSphereMachine{}), "the reverse conversion must return a VSphereMachine")
-		// Reverse readiness still recognizes only the synthetic ready state, not power observations.
-		Expect(returnedObject.(*vspherev1.VSphereMachine).Status.Ready).To(Equal(instanceState == "ready"), "readiness must round-trip through the synthetic ready state")
+		Expect(returnedObject.(*vspherev1.VSphereMachine).Status.Ready).To(Equal(ready), "readiness must round-trip independently of the observed power state")
 		Expect(machine).To(Equal(originalMachine), "conversion must not mutate the source Machine")
 		Expect(infraMachine).To(Equal(originalInfraMachine), "conversion must not mutate the source VSphereMachine")
 	},

@@ -616,6 +616,17 @@ func convertVSphereDataDisksMAPIToCAPI(fldPath *field.Path, mapiDisks []mapiv1be
 	return capiDisks, errs
 }
 
+// hasMAPIMachineCreationSucceeded reports whether the provider status records a successful instance creation.
+func hasMAPIMachineCreationSucceeded(status mapiv1beta1.VSphereMachineProviderStatus) bool {
+	for i := range status.Conditions {
+		if status.Conditions[i].Type == string(mapiv1beta1.MachineCreation) && status.Conditions[i].Status == metav1.ConditionTrue {
+			return true
+		}
+	}
+
+	return false
+}
+
 // convertVSphereCloneModeMAPIToCAPI converts MAPI vSphere CloneMode to CAPI vSphere CloneMode.
 func convertVSphereCloneModeMAPIToCAPI(mapiMode mapiv1beta1.CloneMode) vspherev1.CloneMode {
 	switch mapiMode {
@@ -650,8 +661,9 @@ func convertMAPIMachineStatusToVSphereMachineStatus(mapiMachine *mapiv1beta1.Mac
 	// Use the same provisioning evidence as the core Cluster API Machine, independently of VM power.
 	ready := ptr.Deref(deriveCAPIInfrastructureProvisionedFromMAPI(mapiMachine), false)
 	if mapiMachine.Status.Phase == nil {
-		// Preserve the legacy synthetic bridge when no Machine API phase is available.
-		ready = ptr.Deref(mapiProviderStatus.InstanceState, "") == consts.VSphereInstanceStateReady
+		// Without a Machine API phase, provisioning evidence comes from the creation condition, which Cluster API
+		// derives from CAPV readiness. The synthetic instance state remains the fallback for Machines that predate it.
+		ready = hasMAPIMachineCreationSucceeded(mapiProviderStatus) || ptr.Deref(mapiProviderStatus.InstanceState, "") == consts.VSphereInstanceStateReady
 	}
 
 	s := vspherev1.VSphereMachineStatus{
