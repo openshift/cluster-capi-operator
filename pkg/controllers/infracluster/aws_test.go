@@ -23,6 +23,7 @@ import (
 	"k8s.io/utils/ptr"
 	awsv1 "sigs.k8s.io/cluster-api-provider-aws/v2/api/v1beta2"
 	clusterv1 "sigs.k8s.io/cluster-api/api/core/v1beta2"
+	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/envtest/komega"
 
 	configv1 "github.com/openshift/api/config/v1"
@@ -43,7 +44,9 @@ var _ = Describe("AWSCluster public subnet sync", func() {
 	const (
 		publicSubnetID         = "subnet-0ee6178f764350927"
 		publicSubnetFilterName = "cluster-subnet-public-us-east-1a"
+		publicSubnetFilterID   = "subnet-filter-resolved-aaaa"
 		controlPlaneSubnetID   = "aws-subnet-12345678"
+		controlPlaneSubnetName = "aws-subnet-12345678"
 		trustedVPCID           = "vpc-trusted"
 		ocpInfraName           = "test-aws-public-subnet-cluster"
 	)
@@ -103,22 +106,25 @@ var _ = Describe("AWSCluster public subnet sync", func() {
 					ID:               controlPlaneSubnetID,
 					VPCID:            trustedVPCID,
 					AvailabilityZone: "us-east-1a",
+					Tags:             map[string]string{"Name": controlPlaneSubnetName},
 				},
 				{
 					ID:               publicSubnetID,
 					VPCID:            trustedVPCID,
 					AvailabilityZone: "us-east-1a",
+					Tags:             map[string]string{"Name": "explicit-public-subnet"},
 				},
 				{
-					ID:               publicSubnetFilterName,
+					ID:               publicSubnetFilterID,
 					VPCID:            trustedVPCID,
 					AvailabilityZone: "us-east-1a",
+					Tags:             map[string]string{"Name": publicSubnetFilterName},
 				},
 			},
 			routeTables: []awsRouteTable{
 				{
 					ID:        "rtb-public",
-					SubnetIDs: []string{publicSubnetID, publicSubnetFilterName},
+					SubnetIDs: []string{publicSubnetID, publicSubnetFilterID},
 					Routes: []awsRoute{{
 						DestinationCIDR: "0.0.0.0/0",
 						GatewayID:       "igw-1234567890",
@@ -145,8 +151,8 @@ var _ = Describe("AWSCluster public subnet sync", func() {
 	AfterEach(func() {
 		stopManager(mgrCancel, mgrDone)
 		testutils.CleanupResources(Default, ctx, cfg, cl, "", &configv1.ClusterOperator{})
-		testutils.CleanupResources(Default, ctx, cfg, cl, capiNamespace.Name, &awsv1.AWSCluster{}, &awsv1.AWSMachineTemplate{})
-		testutils.CleanupResources(Default, ctx, cfg, cl, mapiNamespace.Name, &mapiv1beta1.Machine{}, &mapiv1beta1.MachineSet{}, &mapiv1.ControlPlaneMachineSet{})
+		testutils.CleanupResources(Default, ctx, cfg, cl, capiNamespace.Name, &awsv1.AWSCluster{}, &awsv1.AWSMachineTemplate{}, &corev1.Event{})
+		testutils.CleanupResources(Default, ctx, cfg, cl, mapiNamespace.Name, &mapiv1beta1.Machine{}, &mapiv1beta1.MachineSet{}, &mapiv1.ControlPlaneMachineSet{}, &corev1.Event{})
 	})
 
 	Context("when a Machine API machineset requests publicIp with an explicit subnet ID", func() {
@@ -198,11 +204,11 @@ var _ = Describe("AWSCluster public subnet sync", func() {
 			Expect(cl.Create(ctx, machineSet)).To(Succeed())
 		})
 
-		It("should resolve the filter and add the verified public subnet to AWSCluster", func() {
+		It("should resolve the filter to the subnet ID and add it to AWSCluster", func() {
 			Eventually(komega.Object(awsCluster)).Should(HaveField(
 				"Spec.NetworkSpec.Subnets",
 				ContainElement(SatisfyAll(
-					HaveField("ID", Equal(publicSubnetFilterName)),
+					HaveField("ID", Equal(publicSubnetFilterID)),
 					HaveField("IsPublic", BeTrue()),
 				)),
 			))
@@ -253,7 +259,16 @@ var _ = Describe("AWSCluster public subnet sync", func() {
 			Expect(cl.Create(ctx, machineSet)).To(Succeed())
 		})
 
-		It("should leave the existing private entry unchanged", func() {
+		It("should leave the existing private entry unchanged after conflict processing", func() {
+			Eventually(func(g Gomega) {
+				events := &corev1.EventList{}
+				g.Expect(cl.List(ctx, events, client.InNamespace(capiNamespace.Name))).To(Succeed())
+				g.Expect(events.Items).To(ContainElement(SatisfyAll(
+					HaveField("InvolvedObject.Name", Equal(awsCluster.Name)),
+					HaveField("Reason", Equal(eventReasonAWSClusterSubnetConflict)),
+				)))
+			}).Should(Succeed())
+
 			Consistently(komega.Object(awsCluster)).Should(HaveField(
 				"Spec.NetworkSpec.Subnets",
 				ConsistOf(SatisfyAll(

@@ -17,6 +17,7 @@ package infracluster
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"sort"
@@ -49,6 +50,8 @@ const (
 	eventReasonAWSClusterSubnetConflict   = "AWSClusterSubnetConflict"
 	eventReasonAWSClusterSubnetUnresolved = "AWSClusterSubnetUnresolved"
 	eventReasonAWSClusterSubnetNotPublic  = "AWSClusterSubnetNotPublic"
+
+	awsClusterPublicSubnetPatchAttempts = 5
 )
 
 var (
@@ -58,6 +61,7 @@ var (
 	errAWSSubnetConflict              = errors.New("AWSCluster already lists the subnet as private")
 	errAWSTrustedVPCUnknown           = errors.New("unable to determine the trusted cluster VPC")
 	errAWSCredentialsSecretIncomplete = errors.New("AWS credentials secret is missing required keys")
+	errAWSPublicSubnetPatchConflict   = errors.New("exhausted retries patching AWSCluster public subnets")
 )
 
 // awsEC2Client is the EC2 surface needed to resolve and verify public subnets.
@@ -75,6 +79,7 @@ type awsSubnetInfo struct {
 	ID               string
 	VPCID            string
 	AvailabilityZone string
+	Tags             map[string]string
 }
 
 type awsRouteTable struct {
@@ -127,10 +132,15 @@ func (c *sdkEC2Client) DescribeSubnets(ctx context.Context, filters []awsEC2Filt
 
 	subnets := make([]awsSubnetInfo, 0, len(out.Subnets))
 	for _, subnet := range out.Subnets {
+		tags := map[string]string{}
+		for _, tag := range subnet.Tags {
+			tags[aws.StringValue(tag.Key)] = aws.StringValue(tag.Value)
+		}
 		subnets = append(subnets, awsSubnetInfo{
 			ID:               aws.StringValue(subnet.SubnetId),
 			VPCID:            aws.StringValue(subnet.VpcId),
 			AvailabilityZone: aws.StringValue(subnet.AvailabilityZone),
+			Tags:             tags,
 		})
 	}
 
@@ -212,19 +222,19 @@ func (r *InfraClusterController) getOrCreateAWSEC2Client(ctx context.Context) (a
 }
 
 func (r *InfraClusterController) getAWSCredentialsSecret(ctx context.Context) (*corev1.Secret, error) {
-	// Prefer the Machine API credentials secret: capi-controllers already has get access
-	// in the Machine API namespace, and that identity is approved for EC2 describe calls.
+	// Prefer CAPA bootstrap credentials: that CredentialsRequest includes
+	// ec2:DescribeRouteTables needed for public-subnet verification.
 	secret := &corev1.Secret{}
-	mapiKey := client.ObjectKey{Namespace: r.MAPINamespace, Name: awsCloudCredentialsSecretName}
-	if err := r.Get(ctx, mapiKey, secret); err == nil {
+	capaKey := client.ObjectKey{Namespace: r.CAPINamespace, Name: capaBootstrapCredentialsSecretName}
+	if err := r.Get(ctx, capaKey, secret); err == nil {
 		return secret, nil
 	} else if !apierrors.IsNotFound(err) {
-		return nil, fmt.Errorf("failed to get Machine API AWS credentials secret: %w", err)
+		return nil, fmt.Errorf("failed to get Cluster API AWS credentials secret: %w", err)
 	}
 
-	capaKey := client.ObjectKey{Namespace: r.CAPINamespace, Name: capaBootstrapCredentialsSecretName}
-	if err := r.Get(ctx, capaKey, secret); err != nil {
-		return nil, fmt.Errorf("failed to get AWS credentials secret %q or %q: %w", mapiKey, capaKey, err)
+	mapiKey := client.ObjectKey{Namespace: r.MAPINamespace, Name: awsCloudCredentialsSecretName}
+	if err := r.Get(ctx, mapiKey, secret); err != nil {
+		return nil, fmt.Errorf("failed to get AWS credentials secret %q or %q: %w", capaKey, mapiKey, err)
 	}
 
 	return secret, nil
@@ -254,37 +264,60 @@ func (r *InfraClusterController) ensureAWSClusterPublicSubnets(ctx context.Conte
 		return fmt.Errorf("failed to create AWS EC2 client: %w", err)
 	}
 
-	verifiedIDs, unresolved, err := r.resolveAndVerifyPublicSubnets(ctx, log, ec2Client, requests)
-	if err != nil {
-		return err
-	}
+	verifiedIDs, unresolved, transientErr := r.resolveAndVerifyPublicSubnets(ctx, log, ec2Client, requests)
 	r.emitPublicSubnetSourceEvents(unresolved)
 
-	if len(verifiedIDs) == 0 {
-		return nil
+	if len(verifiedIDs) > 0 {
+		if err := r.applyVerifiedPublicSubnets(ctx, log, awsCluster, verifiedIDs); err != nil {
+			return err
+		}
 	}
 
-	awsClusterPatchBase := awsCluster.DeepCopy()
-	mergeResult := mergeVerifiedPublicSubnetsIntoAWSCluster(awsCluster, verifiedIDs)
-	r.emitPublicSubnetConflictEvents(awsCluster, mergeResult.Conflicts)
-
-	if !mergeResult.Changed {
-		return nil
+	// Return transient EC2 failures so controller-runtime retries with backoff.
+	if transientErr != nil {
+		return transientErr
 	}
-
-	// New objects are created by the caller after this mutation.
-	if awsCluster.ResourceVersion == "" {
-		log.Info("Prepared AWSCluster with verified public subnets required by machines with publicIP", "subnets", verifiedIDs)
-		return nil
-	}
-
-	if err := r.Patch(ctx, awsCluster, client.MergeFrom(awsClusterPatchBase)); err != nil {
-		return fmt.Errorf("failed to patch AWSCluster public subnets: %w", err)
-	}
-
-	log.Info("Updated AWSCluster with verified public subnets required by machines with publicIP", "subnets", verifiedIDs)
 
 	return nil
+}
+
+func (r *InfraClusterController) applyVerifiedPublicSubnets(ctx context.Context, log logr.Logger, awsCluster *awsv1.AWSCluster, verifiedIDs []string) error {
+	// New objects are mutated in memory; the caller creates them afterwards.
+	if awsCluster.ResourceVersion == "" {
+		mergeResult := mergeVerifiedPublicSubnetsIntoAWSCluster(awsCluster, verifiedIDs)
+		r.emitPublicSubnetConflictEvents(awsCluster, mergeResult.Conflicts)
+		if mergeResult.Changed {
+			log.Info("Prepared AWSCluster with verified public subnets required by machines with publicIP", "subnets", verifiedIDs)
+		}
+		return nil
+	}
+
+	for attempt := 0; attempt < awsClusterPublicSubnetPatchAttempts; attempt++ {
+		if attempt > 0 {
+			if err := r.Get(ctx, client.ObjectKeyFromObject(awsCluster), awsCluster); err != nil {
+				return fmt.Errorf("failed to refresh AWSCluster before public subnet patch retry: %w", err)
+			}
+		}
+
+		awsClusterPatchBase := awsCluster.DeepCopy()
+		mergeResult := mergeVerifiedPublicSubnetsIntoAWSCluster(awsCluster, verifiedIDs)
+		r.emitPublicSubnetConflictEvents(awsCluster, mergeResult.Conflicts)
+
+		if !mergeResult.Changed {
+			return nil
+		}
+
+		err := r.Patch(ctx, awsCluster, client.MergeFromWithOptions(awsClusterPatchBase, client.MergeFromWithOptimisticLock{}))
+		if err == nil {
+			log.Info("Updated AWSCluster with verified public subnets required by machines with publicIP", "subnets", verifiedIDs)
+			return nil
+		}
+		if !apierrors.IsConflict(err) {
+			return fmt.Errorf("failed to patch AWSCluster public subnets: %w", err)
+		}
+	}
+
+	return errAWSPublicSubnetPatchConflict
 }
 
 func (r *InfraClusterController) collectPublicSubnetRequests(ctx context.Context) ([]publicSubnetRequest, error) {
@@ -411,14 +444,29 @@ func selectorFromCAPIMachineSpec(spec *awsv1.AWSMachineSpec) *awsSubnetSelector 
 }
 
 func subnetSelectorKey(selector awsSubnetSelector) string {
-	parts := []string{"id=" + selector.ID, "az=" + selector.AvailabilityZone}
-	for _, filter := range selector.Filters {
-		values := append([]string(nil), filter.Values...)
-		sort.Strings(values)
-		parts = append(parts, filter.Name+"="+strings.Join(values, ","))
+	normalized := awsSubnetSelector{
+		ID:               selector.ID,
+		AvailabilityZone: selector.AvailabilityZone,
+		Filters:          append([]awsEC2Filter(nil), selector.Filters...),
 	}
-	sort.Strings(parts[2:])
-	return strings.Join(parts, "|")
+	sort.Slice(normalized.Filters, func(i, j int) bool {
+		if normalized.Filters[i].Name != normalized.Filters[j].Name {
+			return normalized.Filters[i].Name < normalized.Filters[j].Name
+		}
+		return strings.Join(normalized.Filters[i].Values, "\x00") < strings.Join(normalized.Filters[j].Values, "\x00")
+	})
+	for i := range normalized.Filters {
+		normalized.Filters[i].Values = append([]string(nil), normalized.Filters[i].Values...)
+		sort.Strings(normalized.Filters[i].Values)
+	}
+
+	encoded, err := json.Marshal(normalized)
+	if err != nil {
+		// Encoding only fails on unsupported types; keep a deterministic fallback.
+		return fmt.Sprintf("%#v", normalized)
+	}
+
+	return string(encoded)
 }
 
 type unresolvedPublicSubnet struct {
@@ -439,31 +487,58 @@ func (r *InfraClusterController) resolveAndVerifyPublicSubnets(ctx context.Conte
 
 	verified := sets.New[string]()
 	var unresolved []unresolvedPublicSubnet
+	var transientErrs []error
 
 	for _, request := range requests {
-		subnet, err := resolveSubnetSelector(ctx, ec2Client, trustedVPC, request.Selector)
+		candidates, err := resolveSubnetSelectorCandidates(ctx, ec2Client, trustedVPC, request.Selector)
 		if err != nil {
+			if isTransientAWSSubnetError(err) {
+				transientErrs = append(transientErrs, err)
+			}
 			unresolved = append(unresolved, unresolvedPublicSubnet{Request: request, Err: err})
 			log.Info("Unable to resolve publicIP subnet selector", "error", err, "selector", request.Selector)
 			continue
 		}
 
-		if !isSubnetPublicByRouteTables(routeTables, subnet.ID) {
-			unresolved = append(unresolved, unresolvedPublicSubnet{
-				Request: request,
-				Err:     fmt.Errorf("%w %q: no active 0.0.0.0/0 route to an internet gateway", errAWSSubnetNotPublic, subnet.ID),
-			})
-			log.Info("Resolved subnet for publicIP machine is not publicly routed", "subnet", subnet.ID)
-			continue
+		matchedPublic := false
+		for _, subnet := range candidates {
+			if !isSubnetPublicByRouteTables(routeTables, subnet.ID) {
+				continue
+			}
+			verified.Insert(subnet.ID)
+			matchedPublic = true
 		}
 
-		verified.Insert(subnet.ID)
+		if !matchedPublic {
+			unresolved = append(unresolved, unresolvedPublicSubnet{
+				Request: request,
+				Err:     fmt.Errorf("%w for selector %s", errAWSSubnetNotPublic, formatSubnetSelector(request.Selector)),
+			})
+			log.Info("Resolved subnet(s) for publicIP machine are not publicly routed", "selector", request.Selector, "candidates", len(candidates))
+		}
 	}
 
 	result := sets.List(verified)
 	sort.Strings(result)
 
+	if len(transientErrs) > 0 {
+		return result, unresolved, errors.Join(transientErrs...)
+	}
+
 	return result, unresolved, nil
+}
+
+func isTransientAWSSubnetError(err error) bool {
+	if err == nil {
+		return false
+	}
+	if errors.Is(err, errAWSSubnetNotFound) ||
+		errors.Is(err, errAWSSubnetAmbiguous) ||
+		errors.Is(err, errAWSSubnetNotPublic) ||
+		errors.Is(err, errAWSSubnetConflict) {
+		return false
+	}
+	return true
 }
 
 func (r *InfraClusterController) discoverTrustedVPCID(ctx context.Context, ec2Client awsEC2Client) (string, error) {
@@ -484,7 +559,7 @@ func (r *InfraClusterController) discoverTrustedVPCID(ctx context.Context, ec2Cl
 			continue
 		}
 
-		subnet, err := resolveSubnetSelector(ctx, ec2Client, "", *selector)
+		subnet, err := resolveExactSubnetSelector(ctx, ec2Client, "", *selector)
 		if err != nil {
 			continue
 		}
@@ -506,7 +581,7 @@ func (r *InfraClusterController) discoverTrustedVPCID(ctx context.Context, ec2Cl
 
 			selector := subnetSelectorFromMAPISubnet(providerSpec)
 			if selector != nil {
-				subnet, err := resolveSubnetSelector(ctx, ec2Client, "", *selector)
+				subnet, err := resolveExactSubnetSelector(ctx, ec2Client, "", *selector)
 				if err != nil {
 					return "", fmt.Errorf("failed to resolve control plane machine set subnet for VPC discovery: %w", err)
 				}
@@ -551,7 +626,7 @@ func subnetSelectorFromMAPISubnet(providerSpec *mapiv1beta1.AWSMachineProviderCo
 	return selector
 }
 
-func resolveSubnetSelector(ctx context.Context, ec2Client awsEC2Client, trustedVPC string, selector awsSubnetSelector) (*awsSubnetInfo, error) {
+func buildSubnetDescribeFilters(trustedVPC string, selector awsSubnetSelector) []awsEC2Filter {
 	filters := make([]awsEC2Filter, 0, len(selector.Filters)+3)
 	if selector.ID != "" {
 		filters = append(filters, awsEC2Filter{Name: "subnet-id", Values: []string{selector.ID}})
@@ -563,20 +638,43 @@ func resolveSubnetSelector(ctx context.Context, ec2Client awsEC2Client, trustedV
 	if selector.AvailabilityZone != "" {
 		filters = append(filters, awsEC2Filter{Name: "availability-zone", Values: []string{selector.AvailabilityZone}})
 	}
+	return filters
+}
 
-	subnets, err := ec2Client.DescribeSubnets(ctx, filters)
+// resolveSubnetSelectorCandidates returns all subnets matching the selector in the trusted VPC.
+// Filter-only CAPA selectors may match multiple AZs; CAPA later filters by failure domain.
+func resolveSubnetSelectorCandidates(ctx context.Context, ec2Client awsEC2Client, trustedVPC string, selector awsSubnetSelector) ([]awsSubnetInfo, error) {
+	subnets, err := ec2Client.DescribeSubnets(ctx, buildSubnetDescribeFilters(trustedVPC, selector))
 	if err != nil {
 		return nil, err
 	}
-
-	switch len(subnets) {
-	case 0:
+	if len(subnets) == 0 {
 		return nil, fmt.Errorf("%w: %#v", errAWSSubnetNotFound, selector)
-	case 1:
-		return &subnets[0], nil
-	default:
+	}
+
+	// Explicit IDs must resolve uniquely.
+	if selector.ID != "" && len(subnets) != 1 {
 		return nil, fmt.Errorf("%w: %#v matched %d subnets", errAWSSubnetAmbiguous, selector, len(subnets))
 	}
+
+	return subnets, nil
+}
+
+// resolveExactSubnetSelector requires exactly one match. Used for trusted-VPC discovery.
+func resolveExactSubnetSelector(ctx context.Context, ec2Client awsEC2Client, trustedVPC string, selector awsSubnetSelector) (*awsSubnetInfo, error) {
+	subnets, err := resolveSubnetSelectorCandidates(ctx, ec2Client, trustedVPC, selector)
+	if err != nil {
+		return nil, err
+	}
+	if len(subnets) != 1 {
+		return nil, fmt.Errorf("%w: %#v matched %d subnets", errAWSSubnetAmbiguous, selector, len(subnets))
+	}
+	return &subnets[0], nil
+}
+
+// resolveSubnetSelector is kept for tests that expect the exact single-match helper.
+func resolveSubnetSelector(ctx context.Context, ec2Client awsEC2Client, trustedVPC string, selector awsSubnetSelector) (*awsSubnetInfo, error) {
+	return resolveExactSubnetSelector(ctx, ec2Client, trustedVPC, selector)
 }
 
 // isSubnetPublicByRouteTables reports whether the subnet has an active default IPv4 route to an IGW.
@@ -679,7 +777,7 @@ func formatSubnetSelector(selector awsSubnetSelector) string {
 	}
 	parts := make([]string, 0, len(selector.Filters))
 	for _, filter := range selector.Filters {
-		parts = append(parts, fmt.Sprintf("%s=%s", filter.Name, strings.Join(filter.Values, ",")))
+		parts = append(parts, fmt.Sprintf("%s=%v", filter.Name, filter.Values))
 	}
 	if selector.AvailabilityZone != "" {
 		parts = append(parts, "availability-zone="+selector.AvailabilityZone)

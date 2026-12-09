@@ -94,8 +94,11 @@ func (r *InfraClusterController) ensureAWSCluster(ctx context.Context, log logr.
 		return nil, fmt.Errorf("failed to get AWSCluster: %w", err)
 	}
 
-	if err := r.ensureAWSClusterPublicSubnets(ctx, log, awsCluster); err != nil {
-		return nil, fmt.Errorf("failed to ensure AWSCluster public subnets: %w", err)
+	// Best-effort: attach verified public subnets before create when EC2 is available.
+	// Failures must not block AWSCluster creation or readiness; retry on later reconciles.
+	subnetErr := r.ensureAWSClusterPublicSubnets(ctx, log, awsCluster)
+	if subnetErr != nil {
+		log.Error(subnetErr, "Failed to ensure AWSCluster public subnets before create; continuing with base AWSCluster")
 	}
 
 	if err := r.Create(ctx, awsCluster); err != nil {
@@ -103,6 +106,10 @@ func (r *InfraClusterController) ensureAWSCluster(ctx context.Context, log logr.
 	}
 
 	log.Info("AWSCluster successfully created")
+
+	if subnetErr != nil {
+		return awsCluster, fmt.Errorf("failed to ensure AWSCluster public subnets: %w", subnetErr)
+	}
 
 	return awsCluster, nil
 }

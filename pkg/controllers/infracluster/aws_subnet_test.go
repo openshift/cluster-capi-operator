@@ -45,7 +45,6 @@ func (f *fakeEC2Client) DescribeSubnets(_ context.Context, filters []awsEC2Filte
 func (f *fakeEC2Client) DescribeRouteTables(_ context.Context, vpcID string) ([]awsRouteTable, error) {
 	var matches []awsRouteTable
 	for _, table := range f.routeTables {
-		// Tests encode VPC by prefixing route table IDs when needed; for simplicity return all.
 		_ = vpcID
 		matches = append(matches, table)
 	}
@@ -54,31 +53,23 @@ func (f *fakeEC2Client) DescribeRouteTables(_ context.Context, vpcID string) ([]
 
 func subnetMatchesFilters(subnet awsSubnetInfo, filters []awsEC2Filter) bool {
 	for _, filter := range filters {
-		switch filter.Name {
-		case "subnet-id":
+		switch {
+		case filter.Name == "subnet-id":
 			if !containsString(filter.Values, subnet.ID) {
 				return false
 			}
-		case "vpc-id":
+		case filter.Name == "vpc-id":
 			if !containsString(filter.Values, subnet.VPCID) {
 				return false
 			}
-		case "availability-zone":
+		case filter.Name == "availability-zone":
 			if !containsString(filter.Values, subnet.AvailabilityZone) {
 				return false
 			}
-		case "tag:Name":
-			// Encode tag Name as the subnet ID suffix after "name:" for fake matching, or match ID itself.
-			matched := false
-			for _, value := range filter.Values {
-				if subnet.ID == value || strings.Contains(subnet.ID, value) || strings.HasSuffix(subnet.ID, value) {
-					matched = true
-					break
-				}
-			}
-			if !matched {
-				// Also allow matching a dedicated Name field via AvailabilityZone misuse-free convention:
-				// tests set subnet.ID to the tag value when using filters.
+		case strings.HasPrefix(filter.Name, "tag:"):
+			tagKey := strings.TrimPrefix(filter.Name, "tag:")
+			tagValue, ok := subnet.Tags[tagKey]
+			if !ok || !containsString(filter.Values, tagValue) {
 				return false
 			}
 		default:
@@ -217,25 +208,63 @@ var _ = Describe("public subnet merge and verification helpers", func() {
 		})).To(BeNil())
 	})
 
+	It("should distinguish selectors whose filter values differ only by separators", func() {
+		keyA := subnetSelectorKey(awsSubnetSelector{
+			Filters: []awsEC2Filter{{Name: "tag:Name", Values: []string{"blue,green"}}},
+		})
+		keyB := subnetSelectorKey(awsSubnetSelector{
+			Filters: []awsEC2Filter{{Name: "tag:Name", Values: []string{"blue", "green"}}},
+		})
+		Expect(keyA).NotTo(Equal(keyB))
+	})
+
 	It("should resolve filter-only selectors within the trusted VPC", func() {
 		ec2Client := &fakeEC2Client{
 			subnets: []awsSubnetInfo{{
-				ID:               "cluster-subnet-public-us-east-1a",
+				ID:               "subnet-trusted-public",
 				VPCID:            "vpc-trusted",
 				AvailabilityZone: "us-east-1a",
+				Tags:             map[string]string{"Name": "cluster-subnet-public"},
 			}, {
-				ID:               "other-vpc-public",
+				ID:               "subnet-other-public",
 				VPCID:            "vpc-other",
 				AvailabilityZone: "us-east-1a",
+				Tags:             map[string]string{"Name": "cluster-subnet-public"},
 			}},
 		}
 
-		subnet, err := resolveSubnetSelector(context.Background(), ec2Client, "vpc-trusted", awsSubnetSelector{
+		candidates, err := resolveSubnetSelectorCandidates(context.Background(), ec2Client, "vpc-trusted", awsSubnetSelector{
 			AvailabilityZone: "us-east-1a",
-			Filters:          []awsEC2Filter{{Name: "tag:Name", Values: []string{"cluster-subnet-public-us-east-1a"}}},
+			Filters:          []awsEC2Filter{{Name: "tag:Name", Values: []string{"cluster-subnet-public"}}},
 		})
 		Expect(err).NotTo(HaveOccurred())
-		Expect(subnet.ID).To(Equal("cluster-subnet-public-us-east-1a"))
-		Expect(subnet.VPCID).To(Equal("vpc-trusted"))
+		Expect(candidates).To(HaveLen(1))
+		Expect(candidates[0].ID).To(Equal("subnet-trusted-public"))
+		Expect(candidates[0].VPCID).To(Equal("vpc-trusted"))
+	})
+
+	It("should keep multiple filter matches that CAPA can later filter by failure domain", func() {
+		ec2Client := &fakeEC2Client{
+			subnets: []awsSubnetInfo{{
+				ID:               "subnet-public-a",
+				VPCID:            "vpc-trusted",
+				AvailabilityZone: "us-east-1a",
+				Tags:             map[string]string{"Name": "cluster-subnet-public"},
+			}, {
+				ID:               "subnet-public-b",
+				VPCID:            "vpc-trusted",
+				AvailabilityZone: "us-east-1b",
+				Tags:             map[string]string{"Name": "cluster-subnet-public"},
+			}},
+		}
+
+		candidates, err := resolveSubnetSelectorCandidates(context.Background(), ec2Client, "vpc-trusted", awsSubnetSelector{
+			Filters: []awsEC2Filter{{Name: "tag:Name", Values: []string{"cluster-subnet-public"}}},
+		})
+		Expect(err).NotTo(HaveOccurred())
+		Expect(candidates).To(ConsistOf(
+			HaveField("ID", Equal("subnet-public-a")),
+			HaveField("ID", Equal("subnet-public-b")),
+		))
 	})
 })
