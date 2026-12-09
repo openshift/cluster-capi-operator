@@ -1,5 +1,5 @@
 /*
-Copyright 2025 Red Hat, Inc.
+Copyright 2026 Red Hat, Inc.
 
 Licensed under the Apache License, Version 2.0 (the "License");
 you may not use this file except in compliance with the License.
@@ -165,6 +165,13 @@ func (f *vsphereProviderFuzzer) fuzzProviderSpec(providerSpec *mapiv1beta1.VSphe
 	// Machine API and the shipped policy allow at most 10 devices.
 	providerSpec.Network.Devices = providerSpec.Network.Devices[:min(len(providerSpec.Network.Devices), 10)]
 
+	// Machine API requires a network name, so the round trip has to start from a named device.
+	for i := range providerSpec.Network.Devices {
+		if providerSpec.Network.Devices[i].NetworkName == "" {
+			providerSpec.Network.Devices[i].NetworkName = "net"
+		}
+	}
+
 	for i := range providerSpec.TagIDs {
 		providerSpec.TagIDs[i] = fmt.Sprintf("urn:vmomi:InventoryServiceTag:00000000-0000-0000-0000-%012d:GLOBAL", i)
 	}
@@ -183,18 +190,6 @@ func (f *vsphereProviderFuzzer) fuzzProviderSpec(providerSpec *mapiv1beta1.VSphe
 	}
 }
 
-func (f *vsphereProviderFuzzer) fuzzProviderStatus(providerStatus *mapiv1beta1.VSphereMachineProviderStatus, c randfill.Continue) {
-	c.FillNoCustom(providerStatus)
-
-	// Real power observations are covered by dedicated round-trip tests.
-	switch c.Int31n(2) {
-	case 0:
-		providerStatus.InstanceState = ptr.To("ready")
-	case 1:
-		providerStatus.InstanceState = nil
-	}
-}
-
 func (f *vsphereProviderFuzzer) FuzzMachine(m *mapiv1beta1.Machine, c randfill.Continue) {
 	// Call parent fuzzer first
 	f.MAPIMachineFuzzer.FuzzMachine(m, c)
@@ -202,25 +197,27 @@ func (f *vsphereProviderFuzzer) FuzzMachine(m *mapiv1beta1.Machine, c randfill.C
 	status, err := mapi2capi.VSphereProviderStatusFromRawExtension(m.Status.ProviderStatus)
 	Expect(err).NotTo(HaveOccurred(), "the call must succeed")
 
-	instanceState := ptr.Deref(status.InstanceState, "")
+	// The synthetic instance state is the provisioning evidence fallback for Machines without a phase.
+	instanceState := ""
 
-	// Exact-roundtrip fixtures use the phase-derived synthetic default; real power observations have dedicated tests.
-	if m.Status.Phase != nil {
-		instanceState = ""
-
+	if m.Status.Phase == nil {
+		if c.Int31n(2) == 0 {
+			instanceState = consts.VSphereInstanceStateReady
+		}
+	} else {
 		switch *m.Status.Phase {
 		case mapiv1beta1.PhaseProvisioned, mapiv1beta1.PhaseRunning, mapiv1beta1.PhaseDeleting:
-			instanceState = "ready"
+			instanceState = consts.VSphereInstanceStateReady
 		}
-
-		status.InstanceState = nil
-		if instanceState != "" {
-			status.InstanceState = ptr.To(instanceState)
-		}
-
-		m.Status.ProviderStatus.Raw, err = json.Marshal(status)
-		Expect(err).NotTo(HaveOccurred(), "the call must succeed")
 	}
+
+	status.InstanceState = nil
+	if instanceState != "" {
+		status.InstanceState = ptr.To(instanceState)
+	}
+
+	m.Status.ProviderStatus.Raw, err = json.Marshal(status)
+	Expect(err).NotTo(HaveOccurred(), "the call must succeed")
 
 	// Keep fixture metadata consistent with the chosen provider-status representation.
 	if instanceState != "" {
@@ -279,7 +276,6 @@ func (f *vsphereProviderFuzzer) FuzzerFuncsMachineSet(codecs runtimeserializer.C
 func (f *vsphereProviderFuzzer) FuzzerFuncsMachine(codecs runtimeserializer.CodecFactory) []interface{} {
 	return append(
 		f.FuzzerFuncsMachineSet(codecs),
-		f.fuzzProviderStatus,
 		f.FuzzMachine,
 	)
 }

@@ -1,5 +1,5 @@
 /*
-Copyright 2024 Red Hat, Inc.
+Copyright 2026 Red Hat, Inc.
 
 Licensed under the Apache License, Version 2.0 (the "License");
 you may not use this file except in compliance with the License.
@@ -99,8 +99,8 @@ func vsphereFailureDomain(annotations, labels map[string]string) string {
 }
 
 // ToMachineAndInfrastructureMachine converts a MAPI Machine to a CAPI Machine and VSphereMachine.
-func (v *vSphereMachineAndInfra) ToMachineAndInfrastructureMachine() (*clusterv1.Machine, client.Object, []string, error) {
-	machine, infraMachine, warnings, errs := v.toMachineAndInfrastructureMachine()
+func (m *vSphereMachineAndInfra) ToMachineAndInfrastructureMachine() (*clusterv1.Machine, client.Object, []string, error) {
+	machine, infraMachine, warnings, errs := m.toMachineAndInfrastructureMachine()
 	if len(errs) > 0 {
 		return nil, nil, warnings, errs.ToAggregate()
 	}
@@ -109,43 +109,44 @@ func (v *vSphereMachineAndInfra) ToMachineAndInfrastructureMachine() (*clusterv1
 }
 
 // toMachineAndInfrastructureMachine is the internal implementation of the conversion.
-func (v *vSphereMachineAndInfra) toMachineAndInfrastructureMachine() (*clusterv1.Machine, client.Object, []string, field.ErrorList) {
+func (m *vSphereMachineAndInfra) toMachineAndInfrastructureMachine() (*clusterv1.Machine, client.Object, []string, field.ErrorList) {
 	var errs field.ErrorList
 
-	vSphereProviderConfig, err := vSphereProviderSpecFromRawExtension(v.machine.Spec.ProviderSpec.Value)
+	vSphereProviderConfig, err := vSphereProviderSpecFromRawExtension(m.machine.Spec.ProviderSpec.Value)
 	if err != nil {
-		return nil, nil, nil, field.ErrorList{field.Invalid(field.NewPath("spec", "providerSpec", "value"), v.machine.Spec.ProviderSpec.Value, err.Error())}
+		// The parse error must not echo the provider spec: it holds the vCenter address and workspace paths.
+		return nil, nil, nil, field.ErrorList{field.Invalid(field.NewPath("spec", "providerSpec", "value"), field.OmitValueType{}, err.Error())}
 	}
 
-	capvMachine, warnings, machineErrs := v.toVSphereMachine(vSphereProviderConfig)
+	capvMachine, warnings, machineErrs := m.toVSphereMachine(vSphereProviderConfig)
 	if machineErrs != nil {
 		errs = append(errs, machineErrs...)
 	}
 
-	capiMachine, machineErrs := fromMAPIMachineToCAPIMachine(v.machine, vspherev1.GroupVersion.Group, vSphereMachineKind)
+	capiMachine, machineErrs := fromMAPIMachineToCAPIMachine(m.machine, vspherev1.GroupVersion.Group, vSphereMachineKind)
 	if machineErrs != nil {
 		errs = append(errs, machineErrs...)
 	}
 
 	// Preserve the last power observation; CAPV does not expose live power state.
-	instanceState := v.machine.Annotations[consts.MAPIMachineMetadataAnnotationInstanceState]
-	if providerStatus, statusErr := VSphereProviderStatusFromRawExtension(v.machine.Status.ProviderStatus); statusErr == nil && ptr.Deref(providerStatus.InstanceState, "") != "" {
+	instanceState := m.machine.Annotations[consts.MAPIMachineMetadataAnnotationInstanceState]
+	if providerStatus, statusErr := VSphereProviderStatusFromRawExtension(m.machine.Status.ProviderStatus); statusErr == nil && isVSpherePowerState(ptr.Deref(providerStatus.InstanceState, "")) {
+		// The synthetic readiness value is not a power observation and must not replace one.
 		instanceState = *providerStatus.InstanceState
 	}
 
-	switch instanceState {
-	case "poweredOn", "poweredOff", "suspended":
+	if isVSpherePowerState(instanceState) {
 		capiMachine.Annotations = util.MergeMaps(capiMachine.Annotations, map[string]string{consts.MAPIMachineMetadataAnnotationInstanceState: instanceState})
 	}
 
 	// Set ProviderID if available
-	if v.machine.Spec.ProviderID != nil {
-		capvMachine.Spec.ProviderID = v.machine.Spec.ProviderID
+	if m.machine.Spec.ProviderID != nil {
+		capvMachine.Spec.ProviderID = m.machine.Spec.ProviderID
 	}
 
-	capiMachine.Spec.FailureDomain = vsphereFailureDomain(v.machine.Annotations, v.machine.Labels)
+	capiMachine.Spec.FailureDomain = vsphereFailureDomain(m.machine.Annotations, m.machine.Labels)
 
-	errs = append(errs, preserveMachineZoneLabel(v.machine, capiMachine)...)
+	errs = append(errs, preserveMachineZoneLabel(m.machine, capiMachine)...)
 
 	// Plug into Core CAPI Machine fields that come from the MAPI ProviderConfig which belong here instead of the CAPI VSphereMachineTemplate.
 	if vSphereProviderConfig.UserDataSecret != nil && vSphereProviderConfig.UserDataSecret.Name != "" {
@@ -155,11 +156,11 @@ func (v *vSphereMachineAndInfra) toMachineAndInfrastructureMachine() (*clusterv1
 	}
 
 	// Populate the CAPI Machine ClusterName from the OCP Infrastructure object
-	if v.infrastructure == nil || v.infrastructure.Status.InfrastructureName == "" {
-		errs = append(errs, field.Invalid(field.NewPath("infrastructure", "status", "infrastructureName"), v.infrastructure.Status.InfrastructureName, "infrastructure cannot be nil and infrastructure.Status.InfrastructureName cannot be empty"))
+	if m.infrastructure == nil || m.infrastructure.Status.InfrastructureName == "" {
+		errs = append(errs, field.Invalid(field.NewPath("infrastructure", "status", "infrastructureName"), m.infrastructure.Status.InfrastructureName, "infrastructure cannot be nil and infrastructure.Status.InfrastructureName cannot be empty"))
 	} else {
-		capiMachine.Spec.ClusterName = v.infrastructure.Status.InfrastructureName
-		capiMachine.Labels[clusterv1.ClusterNameLabel] = v.infrastructure.Status.InfrastructureName
+		capiMachine.Spec.ClusterName = m.infrastructure.Status.InfrastructureName
+		capiMachine.Labels[clusterv1.ClusterNameLabel] = m.infrastructure.Status.InfrastructureName
 	}
 
 	// The InfraMachine should always have the same labels and annotations as the Machine.
@@ -178,11 +179,11 @@ func (v *vSphereMachineAndInfra) toMachineAndInfrastructureMachine() (*clusterv1
 }
 
 // ToMachineSetAndMachineTemplate converts a mapi2capi vSphereMachineSetAndInfra into a CAPI MachineSet and CAPV vSphereMachineTemplate.
-func (v *vSphereMachineSetAndInfra) ToMachineSetAndMachineTemplate() (*clusterv1.MachineSet, client.Object, []string, error) {
+func (m *vSphereMachineSetAndInfra) ToMachineSetAndMachineTemplate() (*clusterv1.MachineSet, client.Object, []string, error) {
 	var errors []error
 
 	// Run the full ToMachine conversion to check for errors
-	capiMachine, capvMachineObj, warning, machineErrs := v.toMachineAndInfrastructureMachine()
+	capiMachine, capvMachineObj, warning, machineErrs := m.toMachineAndInfrastructureMachine()
 	if machineErrs != nil {
 		errors = append(errors, machineErrs.ToAggregate().Errors()...)
 		if capiMachine == nil || capvMachineObj == nil {
@@ -195,12 +196,12 @@ func (v *vSphereMachineSetAndInfra) ToMachineSetAndMachineTemplate() (*clusterv1
 		panic(fmt.Errorf("%w: %T", errUnexpectedObjectTypeForMachine, capvMachineObj))
 	}
 
-	capvMachineTemplate, err := vSphereMachineToVSphereMachineTemplate(capvMachine, v.machineSet.Name, capiNamespace)
+	capvMachineTemplate, err := vSphereMachineToVSphereMachineTemplate(capvMachine, m.machineSet.Name, capiNamespace)
 	if err != nil {
 		errors = append(errors, err)
 	}
 
-	capiMachineSet, machineSetErrs := fromMAPIMachineSetToCAPIMachineSet(v.machineSet)
+	capiMachineSet, machineSetErrs := fromMAPIMachineSetToCAPIMachineSet(m.machineSet)
 	if machineSetErrs != nil {
 		errors = append(errors, machineSetErrs.Errors()...)
 	}
@@ -221,18 +222,18 @@ func (v *vSphereMachineSetAndInfra) ToMachineSetAndMachineTemplate() (*clusterv1
 	capiMachineSet.Spec.Template.Spec.InfrastructureRef.Name = capvMachineTemplate.Name
 
 	// Read template metadata directly since the synthetic machine has no ObjectMeta.
-	capiMachineSet.Spec.Template.Spec.FailureDomain = vsphereFailureDomain(v.machineSet.Spec.Template.Annotations, v.machineSet.Spec.Template.Labels)
+	capiMachineSet.Spec.Template.Spec.FailureDomain = vsphereFailureDomain(m.machineSet.Spec.Template.Annotations, m.machineSet.Spec.Template.Labels)
 
-	if err := preserveSelectorZoneLabel(v.machineSet, capiMachineSet); err != nil {
+	if err := preserveSelectorZoneLabel(m.machineSet, capiMachineSet); err != nil {
 		errors = append(errors, err)
 	}
 
-	if v.infrastructure == nil || v.infrastructure.Status.InfrastructureName == "" {
-		errors = append(errors, field.Invalid(field.NewPath("infrastructure", "status", "infrastructureName"), v.infrastructure.Status.InfrastructureName, "infrastructure cannot be nil and infrastructure.Status.InfrastructureName cannot be empty"))
+	if m.infrastructure == nil || m.infrastructure.Status.InfrastructureName == "" {
+		errors = append(errors, field.Invalid(field.NewPath("infrastructure", "status", "infrastructureName"), m.infrastructure.Status.InfrastructureName, "infrastructure cannot be nil and infrastructure.Status.InfrastructureName cannot be empty"))
 	} else {
-		capiMachineSet.Spec.Template.Spec.ClusterName = v.infrastructure.Status.InfrastructureName
-		capiMachineSet.Spec.ClusterName = v.infrastructure.Status.InfrastructureName
-		capiMachineSet.Labels[clusterv1.ClusterNameLabel] = v.infrastructure.Status.InfrastructureName
+		capiMachineSet.Spec.Template.Spec.ClusterName = m.infrastructure.Status.InfrastructureName
+		capiMachineSet.Spec.ClusterName = m.infrastructure.Status.InfrastructureName
+		capiMachineSet.Labels[clusterv1.ClusterNameLabel] = m.infrastructure.Status.InfrastructureName
 	}
 
 	if len(errors) > 0 {
@@ -261,11 +262,7 @@ func preserveSelectorZoneLabel(mapiMachineSet *mapiv1beta1.MachineSet, capiMachi
 		zone, present, zoneSelected = selectorZone, true, true
 	}
 
-	if !zoneSelected {
-		return nil
-	}
-
-	if present {
+	if zoneSelected && present {
 		// Object metadata carries the selector identity, while the node metadata carries the zone the Node must receive.
 		// Cluster API can only carry one of the two, so a disagreement has to be reported instead of silently resolved.
 		if nodeZone, nodePresent := capiMachineSet.Spec.Template.ObjectMeta.Labels[consts.MAPIMachineMetadataLabelZone]; nodePresent && nodeZone != zone { //nolint:staticcheck // ObjectMeta is a field, not embedded
@@ -288,10 +285,33 @@ func preserveSelectorZoneLabel(mapiMachineSet *mapiv1beta1.MachineSet, capiMachi
 			"the zone label does not satisfy the MachineSet selector")
 	}
 
+	// The same holds for every other selector key: machine node labels take precedence over the template labels.
+	if key, conflicting := selectorConflict(selector, capiMachineSet.Spec.Template.ObjectMeta.Labels); conflicting { //nolint:staticcheck // ObjectMeta is a field, not embedded
+		return field.Invalid(field.NewPath("spec", "template", "spec", "labels").Key(key), capiMachineSet.Spec.Template.ObjectMeta.Labels[key], //nolint:staticcheck // ObjectMeta is a field, not embedded
+			"the label does not satisfy the MachineSet selector")
+	}
+
 	// The status selector is derived from the spec selector before the zone entry is restored.
 	capiMachineSet.Status.Selector = selector.String()
 
 	return nil
+}
+
+// selectorConflict reports the first template label that does not satisfy the selector.
+func selectorConflict(selector labels.Selector, templateLabels map[string]string) (string, bool) {
+	requirements, selectable := selector.Requirements()
+	if !selectable {
+		return "", false
+	}
+
+	for _, requirement := range requirements {
+		value, present := templateLabels[requirement.Key()]
+		if present && !requirement.Matches(labels.Set{requirement.Key(): value}) {
+			return requirement.Key(), true
+		}
+	}
+
+	return "", false
 }
 
 // zoneLabelMatchesSelector reports whether the selector accepts the zone label value.
@@ -347,7 +367,7 @@ func ownedByMachineSet(machine *mapiv1beta1.Machine) bool {
 // toVSphereMachine converts a MAPI VSphereMachineProviderConfig to a CAPI VSphereMachine.
 //
 //nolint:funlen
-func (v *vSphereMachineAndInfra) toVSphereMachine(providerSpec mapiv1beta1.VSphereMachineProviderSpec) (*vspherev1.VSphereMachine, []string, field.ErrorList) {
+func (m *vSphereMachineAndInfra) toVSphereMachine(providerSpec mapiv1beta1.VSphereMachineProviderSpec) (*vspherev1.VSphereMachine, []string, field.ErrorList) {
 	var errs field.ErrorList
 
 	fldPath := field.NewPath("spec", "providerSpec", "value")
@@ -448,7 +468,7 @@ func (v *vSphereMachineAndInfra) toVSphereMachine(providerSpec mapiv1beta1.VSphe
 		errs = append(errs, field.Invalid(fldPath.Child("workspace", "vmGroup"), providerSpec.Workspace.VMGroup, "vmGroup is not supported in Cluster API"))
 	}
 
-	capvMachineStatus, statusErrs := convertMAPIMachineStatusToVSphereMachineStatus(v.machine)
+	capvMachineStatus, statusErrs := convertMAPIMachineStatusToVSphereMachineStatus(m.machine)
 	if len(statusErrs) > 0 {
 		errs = append(errs, statusErrs...)
 	}
@@ -459,7 +479,7 @@ func (v *vSphereMachineAndInfra) toVSphereMachine(providerSpec mapiv1beta1.VSphe
 			Kind:       vSphereMachineKind,
 		},
 		ObjectMeta: metav1.ObjectMeta{
-			Name:      v.machine.Name,
+			Name:      m.machine.Name,
 			Namespace: capiNamespace,
 		},
 		Spec:   spec,
@@ -489,7 +509,7 @@ func VSphereProviderStatusFromRawExtension(rawExtension *runtime.RawExtension) (
 
 	status := mapiv1beta1.VSphereMachineProviderStatus{}
 	if err := yaml.Unmarshal(rawExtension.Raw, &status); err != nil {
-		return mapiv1beta1.VSphereMachineProviderStatus{}, fmt.Errorf("error unmarshalling providerStatus %q: %w", string(rawExtension.Raw), err)
+		return mapiv1beta1.VSphereMachineProviderStatus{}, fmt.Errorf("error unmarshalling providerStatus: %w", err)
 	}
 
 	return status, nil
@@ -593,6 +613,10 @@ func convertVSphereDataDisksMAPIToCAPI(fldPath *field.Path, mapiDisks []mapiv1be
 
 	capiDisks := make([]vspherev1.VSphereDisk, len(mapiDisks))
 	for i, disk := range mapiDisks {
+		if disk.SizeGiB < 1 || disk.SizeGiB > 16384 {
+			errs = append(errs, field.Invalid(fldPath.Index(i).Child("sizeGiB"), disk.SizeGiB, "data disk size must be between 1 and 16384 GiB"))
+		}
+
 		capiDisks[i] = vspherev1.VSphereDisk{
 			Name:    disk.Name,
 			SizeGiB: disk.SizeGiB,
@@ -617,14 +641,24 @@ func convertVSphereDataDisksMAPIToCAPI(fldPath *field.Path, mapiDisks []mapiv1be
 }
 
 // hasMAPIMachineCreationSucceeded reports whether the provider status records a successful instance creation.
-func hasMAPIMachineCreationSucceeded(status mapiv1beta1.VSphereMachineProviderStatus) bool {
+func mapiMachineCreationCondition(status mapiv1beta1.VSphereMachineProviderStatus) (metav1.ConditionStatus, bool) {
 	for i := range status.Conditions {
-		if status.Conditions[i].Type == string(mapiv1beta1.MachineCreation) && status.Conditions[i].Status == metav1.ConditionTrue {
-			return true
+		if status.Conditions[i].Type == string(mapiv1beta1.MachineCreation) {
+			return status.Conditions[i].Status, true
 		}
 	}
 
-	return false
+	return "", false
+}
+
+// isVSpherePowerState reports whether the value is an observed VM power state rather than provisioning readiness.
+func isVSpherePowerState(state string) bool {
+	switch state {
+	case "poweredOn", "poweredOff", "suspended":
+		return true
+	default:
+		return false
+	}
 }
 
 // convertVSphereCloneModeMAPIToCAPI converts MAPI vSphere CloneMode to CAPI vSphere CloneMode.
@@ -663,7 +697,11 @@ func convertMAPIMachineStatusToVSphereMachineStatus(mapiMachine *mapiv1beta1.Mac
 	if mapiMachine.Status.Phase == nil {
 		// Without a Machine API phase, provisioning evidence comes from the creation condition, which Cluster API
 		// derives from CAPV readiness. The synthetic instance state remains the fallback for Machines that predate it.
-		ready = hasMAPIMachineCreationSucceeded(mapiProviderStatus) || ptr.Deref(mapiProviderStatus.InstanceState, "") == consts.VSphereInstanceStateReady
+		if creationStatus, found := mapiMachineCreationCondition(mapiProviderStatus); found {
+			ready = creationStatus == metav1.ConditionTrue
+		} else {
+			ready = ptr.Deref(mapiProviderStatus.InstanceState, "") == consts.VSphereInstanceStateReady
+		}
 	}
 
 	s := vspherev1.VSphereMachineStatus{

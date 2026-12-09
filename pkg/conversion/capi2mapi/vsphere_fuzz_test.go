@@ -1,5 +1,5 @@
 /*
-Copyright 2025 Red Hat, Inc.
+Copyright 2026 Red Hat, Inc.
 
 Licensed under the Apache License, Version 2.0 (the "License");
 you may not use this file except in compliance with the License.
@@ -193,6 +193,11 @@ func vsphereMachineFuzzerFuncs(codecs runtimeserializer.CodecFactory) []interfac
 			}
 
 			for i := range spec.Network.Devices {
+				// Machine API requires a network name on every device.
+				if spec.Network.Devices[i].NetworkName == "" {
+					spec.Network.Devices[i].NetworkName = "net"
+				}
+
 				// Clear fields not directly supported in MAPI
 				spec.Network.Devices[i].MACAddr = ""
 				spec.Network.Devices[i].MTU = nil
@@ -287,6 +292,12 @@ func vsphereMachineTemplateFuzzerFuncs(codecs runtimeserializer.CodecFactory) []
 
 			if len(spec.Template.Spec.Network.Devices) == 0 {
 				spec.Template.Spec.Network.Devices = []vspherev1.NetworkDeviceSpec{{NetworkName: "net", DHCP4: true}}
+			}
+
+			for i := range spec.Template.Spec.Network.Devices {
+				if spec.Template.Spec.Network.Devices[i].NetworkName == "" {
+					spec.Template.Spec.Network.Devices[i].NetworkName = "net"
+				}
 			}
 
 			for i := range spec.Template.Spec.Network.Devices {

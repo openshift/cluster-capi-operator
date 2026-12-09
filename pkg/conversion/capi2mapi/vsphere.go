@@ -1,5 +1,5 @@
 /*
-Copyright 2024 Red Hat, Inc.
+Copyright 2026 Red Hat, Inc.
 
 Licensed under the Apache License, Version 2.0 (the "License");
 you may not use this file except in compliance with the License.
@@ -110,143 +110,6 @@ func FromMachineSetAndVSphereMachineTemplateAndVSphereCluster(ms *clusterv1.Mach
 			vSphereCluster:                        vc,
 			excludeMachineAPILabelsAndAnnotations: true,
 		},
-	}
-}
-
-// ToMachine converts a capi2mapi MachineAndVSphereMachineTemplate into a MAPI Machine.
-func (m machineAndVSphereMachineAndVSphereCluster) ToMachine() (*mapiv1beta1.Machine, []string, error) {
-	if m.machine == nil || m.vSphereMachine == nil || m.vSphereCluster == nil {
-		return nil, nil, errCAPIMachineVSphereMachineVSphereClusterCannotBeNil
-	}
-
-	var errs field.ErrorList
-
-	mapaSpec, warning, err := m.toProviderSpec()
-	if err != nil {
-		errs = append(errs, err...)
-	}
-
-	vsphereSpecRawExt, errRaw := RawExtensionFromInterface(mapaSpec)
-	if errRaw != nil {
-		return nil, nil, fmt.Errorf("unable to convert vSphere providerSpec to raw extension: %w", errRaw)
-	}
-
-	// A zone label on the Machine is selected on by its MachineSet, so it cannot encode the failure domain.
-	_, selectorBound := m.machine.Labels[consts.MAPIMachineMetadataLabelZone]
-
-	additionalMachineAPIMetadataLabels, additionalMachineAPIMetadataAnnotations := m.buildAdditionalMetadata()
-	mapiMachine, err := fromCAPIMachineToMAPIMachine(m.machine, additionalMachineAPIMetadataLabels, additionalMachineAPIMetadataAnnotations)
-
-	if err != nil {
-		errs = append(errs, err...)
-	}
-
-	delete(mapiMachine.Spec.Annotations, consts.VSphereFailureDomainAnnotation)
-
-	// The reserved placement annotation is never source data, only additional metadata owns it.
-	delete(mapiMachine.Annotations, consts.VSphereFailureDomainAnnotation)
-
-	if failureDomain, annotated := additionalMachineAPIMetadataAnnotations[consts.VSphereFailureDomainAnnotation]; annotated {
-		mapiMachine.Annotations = util.MergeMaps(mapiMachine.Annotations, map[string]string{consts.VSphereFailureDomainAnnotation: failureDomain})
-	}
-
-	if !selectorBound && additionalMachineAPIMetadataLabels[consts.MAPIMachineMetadataLabelZone] == "" {
-		delete(mapiMachine.Labels, consts.MAPIMachineMetadataLabelZone)
-	}
-
-	mapiMachine.Spec.ProviderSpec.Value = vsphereSpecRawExt
-
-	vsphereStatusRawExt, errRaw := RawExtensionFromInterface(m.toProviderStatus())
-	if errRaw != nil {
-		return nil, nil, fmt.Errorf("unable to convert vSphere providerStatus to raw extension: %w", errRaw)
-	}
-
-	mapiMachine.Status.ProviderStatus = vsphereStatusRawExt
-
-	if len(errs) > 0 {
-		return nil, warning, errs.ToAggregate()
-	}
-
-	return mapiMachine, warning, nil
-}
-
-func (m machineAndVSphereMachineAndVSphereCluster) toProviderStatus() *mapiv1beta1.VSphereMachineProviderStatus {
-	return &mapiv1beta1.VSphereMachineProviderStatus{
-		InstanceState: ptr.To(m.getInstanceState()),
-		Conditions:    convertCAPVMachineConditionsToMAPIVSphereMachineProviderConditions(m.vSphereMachine),
-	}
-}
-
-// ToMachineSet converts a capi2mapi MachineSetAndVSphereMachineTemplate into a MAPI MachineSet.
-func (m machineSetAndVSphereMachineTemplateAndVSphereCluster) ToMachineSet() (*mapiv1beta1.MachineSet, []string, error) {
-	if m.machineSet == nil || m.vSphereMachineTemplate == nil || m.vSphereCluster == nil || m.machineAndVSphereMachineAndVSphereCluster == nil {
-		return nil, nil, errCAPIMachineSetVSphereMachineTemplateVSphereClusterCannotBeNil
-	}
-
-	var errs []error
-
-	metadata := m.vSphereMachineTemplate.Spec.Template.ObjectMeta
-	if len(metadata.Labels) > 0 {
-		errs = append(errs, field.Forbidden(field.NewPath("spec", "template", "metadata", "labels"), "child template labels cannot be preserved by Machine API"))
-	}
-
-	if len(metadata.Annotations) > 0 {
-		errs = append(errs, field.Forbidden(field.NewPath("spec", "template", "metadata", "annotations"), "child template annotations cannot be preserved by Machine API"))
-	}
-
-	// Run the full ToMachine conversion so that we can check for
-	// any Machine level conversion errs in the spec translation.
-	mapiMachine, warning, err := m.ToMachine()
-	if err != nil {
-		errs = append(errs, err)
-	}
-
-	mapiMachineSet, err := fromCAPIMachineSetToMAPIMachineSet(m.machineSet)
-	if err != nil {
-		errs = append(errs, err)
-	}
-
-	if len(errs) > 0 {
-		return nil, warning, utilerrors.NewAggregate(errs)
-	}
-
-	mapiMachineSet.Spec.Template.Spec = mapiMachine.Spec
-
-	// Copy the labels and annotations from the Machine to the template.
-	// Note: The fuzzer ensures template.spec.metadata and template.metadata have the same labels/annotations
-	// because CAPI only has one metadata location (template.metadata), and during roundtrip conversion
-	// both MAPI locations must match to preserve the original values.
-	originalMachineSet := mapiMachineSet.DeepCopy()
-	mapiMachineSet.Spec.Template.ObjectMeta.Annotations = mapiMachine.ObjectMeta.Annotations //nolint:staticcheck // ObjectMeta is a field, not embedded
-	mapiMachineSet.Spec.Template.ObjectMeta.Labels = mapiMachine.ObjectMeta.Labels           //nolint:staticcheck // ObjectMeta is a field, not embedded
-
-	PreserveVSphereSelectorZone(originalMachineSet, mapiMachineSet)
-
-	return mapiMachineSet, warning, nil
-}
-
-// PreserveVSphereSelectorZone keeps immutable selector labels separate from the authoritative failure domain.
-func PreserveVSphereSelectorZone(existing, converted *mapiv1beta1.MachineSet) {
-	_, zoneSelected := existing.Spec.Selector.MatchLabels[consts.MAPIMachineMetadataLabelZone]
-	for _, requirement := range existing.Spec.Selector.MatchExpressions {
-		zoneSelected = zoneSelected || requirement.Key == consts.MAPIMachineMetadataLabelZone
-	}
-
-	if !zoneSelected {
-		return
-	}
-
-	failureDomain, annotated := converted.Spec.Template.Annotations[consts.VSphereFailureDomainAnnotation]
-	if !annotated {
-		failureDomain = converted.Spec.Template.Labels[consts.MAPIMachineMetadataLabelZone]
-	}
-
-	// An explicit empty value suppresses fallback to the selector's historical zone.
-	converted.Spec.Template.Annotations = util.MergeMaps(converted.Spec.Template.Annotations, map[string]string{consts.VSphereFailureDomainAnnotation: failureDomain})
-	delete(converted.Spec.Template.Labels, consts.MAPIMachineMetadataLabelZone)
-
-	if zone, ok := existing.Spec.Template.Labels[consts.MAPIMachineMetadataLabelZone]; ok {
-		converted.Spec.Template.Labels = util.MergeMaps(converted.Spec.Template.Labels, map[string]string{consts.MAPIMachineMetadataLabelZone: zone})
 	}
 }
 
@@ -371,6 +234,145 @@ func (m machineAndVSphereMachineAndVSphereCluster) toProviderSpec() (*mapiv1beta
 	return &mapiProviderConfig, warnings, nil
 }
 
+func (m machineAndVSphereMachineAndVSphereCluster) toProviderStatus() *mapiv1beta1.VSphereMachineProviderStatus {
+	return &mapiv1beta1.VSphereMachineProviderStatus{
+		InstanceState: ptr.To(m.getInstanceState()),
+		Conditions:    convertCAPVMachineConditionsToMAPIVSphereMachineProviderConditions(m.vSphereMachine),
+	}
+}
+
+// ToMachine converts a capi2mapi MachineAndVSphereMachineTemplate into a MAPI Machine.
+func (m machineAndVSphereMachineAndVSphereCluster) ToMachine() (*mapiv1beta1.Machine, []string, error) {
+	if m.machine == nil || m.vSphereMachine == nil || m.vSphereCluster == nil {
+		return nil, nil, errCAPIMachineVSphereMachineVSphereClusterCannotBeNil
+	}
+
+	var errs field.ErrorList
+
+	mapaSpec, warning, err := m.toProviderSpec()
+	if err != nil {
+		errs = append(errs, err...)
+	}
+
+	vsphereSpecRawExt, errRaw := RawExtensionFromInterface(mapaSpec)
+	if errRaw != nil {
+		return nil, nil, fmt.Errorf("unable to convert vSphere providerSpec to raw extension: %w", errRaw)
+	}
+
+	// A zone label on the Machine is selected on by its MachineSet, so it cannot encode the failure domain.
+	_, selectorBound := m.machine.Labels[consts.MAPIMachineMetadataLabelZone]
+
+	additionalMachineAPIMetadataLabels, additionalMachineAPIMetadataAnnotations := m.buildAdditionalMetadata()
+	mapiMachine, err := fromCAPIMachineToMAPIMachine(m.machine, additionalMachineAPIMetadataLabels, additionalMachineAPIMetadataAnnotations)
+
+	if err != nil {
+		errs = append(errs, err...)
+	}
+
+	delete(mapiMachine.Spec.Annotations, consts.VSphereFailureDomainAnnotation)
+
+	// The reserved placement annotation is never source data, only additional metadata owns it.
+	delete(mapiMachine.Annotations, consts.VSphereFailureDomainAnnotation)
+
+	if failureDomain, annotated := additionalMachineAPIMetadataAnnotations[consts.VSphereFailureDomainAnnotation]; annotated {
+		mapiMachine.Annotations = util.MergeMaps(mapiMachine.Annotations, map[string]string{consts.VSphereFailureDomainAnnotation: failureDomain})
+	}
+
+	if !selectorBound && additionalMachineAPIMetadataLabels[consts.MAPIMachineMetadataLabelZone] == "" {
+		delete(mapiMachine.Labels, consts.MAPIMachineMetadataLabelZone)
+	}
+
+	mapiMachine.Spec.ProviderSpec.Value = vsphereSpecRawExt
+
+	vsphereStatusRawExt, errRaw := RawExtensionFromInterface(m.toProviderStatus())
+	if errRaw != nil {
+		return nil, nil, fmt.Errorf("unable to convert vSphere providerStatus to raw extension: %w", errRaw)
+	}
+
+	mapiMachine.Status.ProviderStatus = vsphereStatusRawExt
+
+	if len(errs) > 0 {
+		return nil, warning, errs.ToAggregate()
+	}
+
+	return mapiMachine, warning, nil
+}
+
+// ToMachineSet converts a capi2mapi MachineSetAndVSphereMachineTemplate into a MAPI MachineSet.
+func (m machineSetAndVSphereMachineTemplateAndVSphereCluster) ToMachineSet() (*mapiv1beta1.MachineSet, []string, error) {
+	if m.machineSet == nil || m.vSphereMachineTemplate == nil || m.vSphereCluster == nil || m.machineAndVSphereMachineAndVSphereCluster == nil {
+		return nil, nil, errCAPIMachineSetVSphereMachineTemplateVSphereClusterCannotBeNil
+	}
+
+	var errs []error
+
+	metadata := m.vSphereMachineTemplate.Spec.Template.ObjectMeta
+	if len(metadata.Labels) > 0 {
+		errs = append(errs, field.Forbidden(field.NewPath("spec", "template", "metadata", "labels"), "child template labels cannot be preserved by Machine API"))
+	}
+
+	if len(metadata.Annotations) > 0 {
+		errs = append(errs, field.Forbidden(field.NewPath("spec", "template", "metadata", "annotations"), "child template annotations cannot be preserved by Machine API"))
+	}
+
+	// Run the full ToMachine conversion so that we can check for
+	// any Machine level conversion errs in the spec translation.
+	mapiMachine, warning, err := m.ToMachine()
+	if err != nil {
+		errs = append(errs, err)
+	}
+
+	mapiMachineSet, err := fromCAPIMachineSetToMAPIMachineSet(m.machineSet)
+	if err != nil {
+		errs = append(errs, err)
+	}
+
+	if len(errs) > 0 {
+		return nil, warning, utilerrors.NewAggregate(errs)
+	}
+
+	mapiMachineSet.Spec.Template.Spec = mapiMachine.Spec
+
+	// Copy the labels and annotations from the Machine to the template.
+	// Note: The fuzzer ensures template.spec.metadata and template.metadata have the same labels/annotations
+	// because CAPI only has one metadata location (template.metadata), and during roundtrip conversion
+	// both MAPI locations must match to preserve the original values.
+	originalMachineSet := mapiMachineSet.DeepCopy()
+	mapiMachineSet.Spec.Template.ObjectMeta.Annotations = mapiMachine.ObjectMeta.Annotations //nolint:staticcheck // ObjectMeta is a field, not embedded
+	mapiMachineSet.Spec.Template.ObjectMeta.Labels = mapiMachine.ObjectMeta.Labels           //nolint:staticcheck // ObjectMeta is a field, not embedded
+
+	PreserveVSphereSelectorZone(originalMachineSet, mapiMachineSet)
+
+	return mapiMachineSet, warning, nil
+}
+
+// PreserveVSphereSelectorZone keeps immutable selector labels separate from the authoritative failure domain.
+func PreserveVSphereSelectorZone(existing, converted *mapiv1beta1.MachineSet) {
+	_, zoneSelected := existing.Spec.Selector.MatchLabels[consts.MAPIMachineMetadataLabelZone]
+	for _, requirement := range existing.Spec.Selector.MatchExpressions {
+		zoneSelected = zoneSelected || requirement.Key == consts.MAPIMachineMetadataLabelZone
+	}
+
+	if !zoneSelected {
+		return
+	}
+
+	failureDomain, annotated := converted.Spec.Template.Annotations[consts.VSphereFailureDomainAnnotation]
+	if !annotated {
+		failureDomain = converted.Spec.Template.Labels[consts.MAPIMachineMetadataLabelZone]
+	}
+
+	// An explicit empty value suppresses fallback to the selector's historical zone.
+	converted.Spec.Template.Annotations = util.MergeMaps(converted.Spec.Template.Annotations, map[string]string{consts.VSphereFailureDomainAnnotation: failureDomain})
+	delete(converted.Spec.Template.Labels, consts.MAPIMachineMetadataLabelZone)
+
+	if zone, ok := existing.Spec.Template.Labels[consts.MAPIMachineMetadataLabelZone]; ok {
+		converted.Spec.Template.Labels = util.MergeMaps(converted.Spec.Template.Labels, map[string]string{consts.MAPIMachineMetadataLabelZone: zone})
+	}
+}
+
+// Conversion helpers.
+
 func handleUnsupportedVSphereVirtualizationFields(fldPath *field.Path, spec vspherev1.VSphereMachineSpec) field.ErrorList {
 	errs := field.ErrorList{}
 
@@ -398,6 +400,7 @@ func handleUnsupportedVSphereVirtualizationFields(fldPath *field.Path, spec vsph
 }
 
 // handleUnsupportedVSphereFields checks for CAPV fields that are not supported in MAPI and returns a list of errors.
+// These are protected by VAPs so should never actually cause an error here.
 func handleUnsupportedVSphereFields(fldPath *field.Path, spec vspherev1.VSphereMachineSpec) field.ErrorList {
 	errs := handleUnsupportedVSphereVirtualizationFields(fldPath, spec)
 
@@ -619,6 +622,12 @@ func validateCAPVNetworkSpec(fldPath *field.Path, network vspherev1.NetworkSpec)
 		errs = append(errs, field.TooMany(fldPath.Child("devices"), len(network.Devices), maxMAPIVSphereNetworkDevices))
 	}
 
+	for i, device := range network.Devices {
+		if device.NetworkName == "" {
+			errs = append(errs, field.Required(fldPath.Child("devices").Index(i).Child("networkName"), "networkName must be provided"))
+		}
+	}
+
 	if network.PreferredAPIServerCIDR != "" {
 		errs = append(errs, field.Invalid(fldPath.Child("preferredAPIServerCidr"), network.PreferredAPIServerCIDR, "preferredAPIServerCidr is not supported"))
 	}
@@ -643,12 +652,12 @@ func convertCAPVNetworkSpecToMAPI(fldPath *field.Path, capvNetwork vspherev1.Net
 
 	for i, device := range capvNetwork.Devices {
 		devicePath := fldPath.Child("devices").Index(i)
+
 		if device.DeviceName != "" {
 			errs = append(errs, field.Invalid(devicePath.Child("deviceName"), device.DeviceName, "deviceName is not supported"))
 		}
 
-		requiresDHCP4 := len(device.IPAddrs) == 0 && len(device.AddressesFromPools) == 0
-		if device.DHCP4 != requiresDHCP4 {
+		if requiresDHCP4 := len(device.IPAddrs) == 0 && len(device.AddressesFromPools) == 0; device.DHCP4 != requiresDHCP4 {
 			errs = append(errs, field.Invalid(devicePath.Child("dhcp4"), device.DHCP4, "Machine API requires DHCP4 exactly when neither static addresses nor IPAM pools are configured"))
 		}
 
