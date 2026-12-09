@@ -162,6 +162,9 @@ func (f *vsphereProviderFuzzer) fuzzProviderSpec(providerSpec *mapiv1beta1.VSphe
 		providerSpec.Network.Devices = []mapiv1beta1.NetworkDeviceSpec{{NetworkName: "net"}}
 	}
 
+	// Machine API and the shipped policy allow at most 10 devices.
+	providerSpec.Network.Devices = providerSpec.Network.Devices[:min(len(providerSpec.Network.Devices), 10)]
+
 	for i := range providerSpec.TagIDs {
 		providerSpec.TagIDs[i] = fmt.Sprintf("urn:vmomi:InventoryServiceTag:00000000-0000-0000-0000-%012d:GLOBAL", i)
 	}

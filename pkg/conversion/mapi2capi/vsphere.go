@@ -145,7 +145,7 @@ func (v *vSphereMachineAndInfra) toMachineAndInfrastructureMachine() (*clusterv1
 
 	capiMachine.Spec.FailureDomain = vsphereFailureDomain(v.machine.Annotations, v.machine.Labels)
 
-	preserveMachineZoneLabel(v.machine, capiMachine)
+	errs = append(errs, preserveMachineZoneLabel(v.machine, capiMachine)...)
 
 	// Plug into Core CAPI Machine fields that come from the MAPI ProviderConfig which belong here instead of the CAPI VSphereMachineTemplate.
 	if vSphereProviderConfig.UserDataSecret != nil && vSphereProviderConfig.UserDataSecret.Name != "" {
@@ -266,6 +266,13 @@ func preserveSelectorZoneLabel(mapiMachineSet *mapiv1beta1.MachineSet, capiMachi
 	}
 
 	if present {
+		// Object metadata carries the selector identity, while the node metadata carries the zone the Node must receive.
+		// Cluster API can only carry one of the two, so a disagreement has to be reported instead of silently resolved.
+		if nodeZone, nodePresent := capiMachineSet.Spec.Template.ObjectMeta.Labels[consts.MAPIMachineMetadataLabelZone]; nodePresent && nodeZone != zone { //nolint:staticcheck // ObjectMeta is a field, not embedded
+			return field.Invalid(field.NewPath("spec", "template", "spec", "labels").Key(consts.MAPIMachineMetadataLabelZone), nodeZone,
+				"the node zone label conflicts with the MachineSet zone label")
+		}
+
 		capiMachineSet.Spec.Template.ObjectMeta.Labels = util.MergeMaps(capiMachineSet.Spec.Template.ObjectMeta.Labels, map[string]string{consts.MAPIMachineMetadataLabelZone: zone}) //nolint:staticcheck // ObjectMeta is a field, not embedded
 	}
 
@@ -306,13 +313,21 @@ func zoneLabelMatchesSelector(selector labels.Selector, zone string) bool {
 
 // preserveMachineZoneLabel keeps the zone label of a MachineSet owned Machine, independently of the failure domain.
 // Cluster API does not carry the metadata zone label through conversion, but the MachineSet selector requires it.
-func preserveMachineZoneLabel(mapiMachine *mapiv1beta1.Machine, capiMachine *clusterv1.Machine) {
+func preserveMachineZoneLabel(mapiMachine *mapiv1beta1.Machine, capiMachine *clusterv1.Machine) field.ErrorList {
 	zone, present := mapiMachine.Labels[consts.MAPIMachineMetadataLabelZone]
 	if !present || !ownedByMachineSet(mapiMachine) {
-		return
+		return nil
+	}
+
+	// The node metadata zone reaches the converted labels through the Machine spec, and Cluster API can only carry one value.
+	if nodeZone, nodePresent := mapiMachine.Spec.Labels[consts.MAPIMachineMetadataLabelZone]; nodePresent && nodeZone != zone {
+		return field.ErrorList{field.Invalid(field.NewPath("spec", "metadata", "labels").Key(consts.MAPIMachineMetadataLabelZone), nodeZone,
+			"the node zone label conflicts with the Machine zone label")}
 	}
 
 	capiMachine.Labels = util.MergeMaps(capiMachine.Labels, map[string]string{consts.MAPIMachineMetadataLabelZone: zone})
+
+	return nil
 }
 
 // ownedByMachineSet reports whether a Machine API MachineSet owns the Machine. The machine sync controller only converts
@@ -396,6 +411,12 @@ func (v *vSphereMachineAndInfra) toVSphereMachine(providerSpec mapiv1beta1.VSphe
 		spec.Datastore = providerSpec.Workspace.Datastore
 		spec.ResourcePool = providerSpec.Workspace.ResourcePool
 		// VMGroup - MAPI-specific field for vm-host group based zoning, not supported in CAPV.
+	}
+
+	// A folder is addressed relative to a datacenter, and the CAPV policy requires "/<datacenter>/vm/".
+	// CAPV's wildcard default cannot resolve such a folder, so reject the pair instead of losing the folder.
+	if spec.Datacenter == "" && spec.Folder != "" {
+		errs = append(errs, field.Invalid(fldPath.Child("workspace", "folder"), spec.Folder, "a folder requires a datacenter"))
 	}
 
 	// Match CAPV's webhook default to avoid repeated infrastructure machine recreation.
@@ -511,6 +532,10 @@ func convertVSphereNetworkSpecMAPIToCAPI(fldPath *field.Path, mapiNetwork mapiv1
 		return vspherev1.NetworkSpec{
 			Devices: nil,
 		}, warnings, errs
+	}
+
+	if len(mapiNetwork.Devices) > 10 {
+		return vspherev1.NetworkSpec{}, warnings, append(errs, field.TooMany(fldPath.Child("devices"), len(mapiNetwork.Devices), 10))
 	}
 
 	devices := make([]vspherev1.NetworkDeviceSpec, len(mapiNetwork.Devices))

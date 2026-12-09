@@ -102,6 +102,46 @@ var _ = Describe("mapi2capi VSphere conversion", func() {
 		Entry("when datacenter is already wildcard", &mapiv1beta1.Workspace{Datacenter: "*"}, "*"),
 	)
 
+	DescribeTable("should reject a folder that needs a datacenter", func(workspace *mapiv1beta1.Workspace, expectedErrors []string) {
+		providerSpec := mapiv1beta1.ProviderSpec{
+			Value: mustConvertVSphereProviderSpecToRawExtension(&mapiv1beta1.VSphereMachineProviderSpec{
+				Template:  "test-template",
+				Workspace: workspace,
+			}),
+		}
+
+		_, machine, _, err := FromVSphereMachineAndInfra(vsphereMAPIMachineBase.WithProviderSpec(providerSpec).Build(), infra).ToMachineAndInfrastructureMachine()
+		if len(expectedErrors) == 0 {
+			Expect(err).NotTo(HaveOccurred(), "a folder under an addressed datacenter must convert")
+			Expect(machine).To(HaveField("Spec.Folder", Equal(workspace.Folder)), "the folder must survive conversion")
+
+			return
+		}
+
+		Expect(err).To(MatchError(ContainSubstring(expectedErrors[0])), "a folder without a datacenter cannot be honored by the policy")
+	},
+		Entry("when datacenter is omitted", &mapiv1beta1.Workspace{Server: "vcenter.example.com", Folder: "//vm/folder-1"}, []string{"a folder requires a datacenter"}),
+		Entry("when datacenter is present", &mapiv1beta1.Workspace{Datacenter: "dc1", Folder: "/dc1/vm/folder-1"}, nil),
+	)
+
+	It("should reject more network devices than Machine API allows", func() {
+		devices := make([]mapiv1beta1.NetworkDeviceSpec, 11)
+		for i := range devices {
+			devices[i] = mapiv1beta1.NetworkDeviceSpec{NetworkName: fmt.Sprintf("net-%d", i)}
+		}
+
+		providerSpec := mapiv1beta1.ProviderSpec{
+			Value: mustConvertVSphereProviderSpecToRawExtension(&mapiv1beta1.VSphereMachineProviderSpec{
+				Template:  "test-template",
+				Workspace: &mapiv1beta1.Workspace{Datacenter: "dc1"},
+				Network:   mapiv1beta1.NetworkSpec{Devices: devices},
+			}),
+		}
+
+		_, _, _, err := FromVSphereMachineAndInfra(vsphereMAPIMachineBase.WithProviderSpec(providerSpec).Build(), infra).ToMachineAndInfrastructureMachine()
+		Expect(err).To(MatchError(ContainSubstring("devices: Too many: 11: must have at most 10 items")), "the converted object would be denied by the shipped policy")
+	})
+
 	var _ = DescribeTable("mapi2capi VSphere convert MAPI Machine",
 		func(in vsphereMAPI2CAPIConversionInput) {
 			_, _, warns, err := FromVSphereMachineAndInfra(in.machineBuilder.Build(), in.infra).ToMachineAndInfrastructureMachine()
@@ -680,6 +720,28 @@ var _ = Describe("mapi2capi VSphere conversion", func() {
 		_, _, _, err := FromVSphereMachineSetAndInfra(machineSet, infra).ToMachineSetAndMachineTemplate()
 		Expect(err).To(MatchError(ContainSubstring("the zone label does not satisfy the MachineSet selector")), "a template zone label that the selector forbids must be rejected")
 	})
+
+	It("should reject a node zone label that conflicts with the MachineSet zone label", func() {
+		machineSet := vsphereMAPIMachineSetBase.
+			WithMachineSetSpecSelector(metav1.LabelSelector{MatchLabels: map[string]string{consts.MAPIMachineMetadataLabelZone: "zone-1"}}).
+			WithMachineTemplateLabels(map[string]string{consts.MAPIMachineMetadataLabelZone: "zone-1"}).
+			Build()
+		machineSet.Spec.Template.Spec.Labels = map[string]string{consts.MAPIMachineMetadataLabelZone: "node-zone"}
+
+		_, _, _, err := FromVSphereMachineSetAndInfra(machineSet, infra).ToMachineSetAndMachineTemplate()
+		Expect(err).To(MatchError(ContainSubstring("the node zone label conflicts with the MachineSet zone label")), "a node zone label the conversion cannot carry must be rejected")
+	})
+
+	It("should reject a Machine node zone label that conflicts with its zone label", func() {
+		machine := vsphereMAPIMachineBase.
+			WithLabels(map[string]string{consts.MAPIMachineMetadataLabelZone: "zone-1"}).
+			WithOwnerReferences([]metav1.OwnerReference{{Kind: "MachineSet", APIVersion: mapiv1beta1.GroupVersion.String(), Name: "zone-1"}}).
+			Build()
+		machine.Spec.Labels = map[string]string{consts.MAPIMachineMetadataLabelZone: "node-zone"}
+
+		_, _, _, err := FromVSphereMachineAndInfra(machine, infra).ToMachineAndInfrastructureMachine()
+		Expect(err).To(MatchError(ContainSubstring("the node zone label conflicts with the Machine zone label")), "a node zone label the conversion cannot carry must be rejected")
+	})
 })
 
 var _ = Describe("vSphere IPAM mappings", func() {
@@ -725,6 +787,7 @@ var _ = Describe("vSphere provisioning readiness", func() {
 		Entry("missing evidence", (*string)(nil), "poweredOn", false),
 		Entry("legacy synthetic bridge without phase", (*string)(nil), "ready", true),
 	)
+
 })
 
 var _ = Describe("vSphere status bridge characterization", func() {
