@@ -181,6 +181,25 @@ func awsMachineFuzzerFuncs(codecs runtimeserializer.CodecFactory) []interface{} 
 		func(v *awsv1.Volume, c randfill.Continue) {
 			c.FillNoCustom(v)
 
+			// Fuzz valid VolumeType values so that IOPS roundtrip behavior is exercised
+			// without triggering conversion warnings for unsupported volume types.
+			volumeTypes := []awsv1.VolumeType{
+				"",
+				awsv1.VolumeTypeGP2,
+				awsv1.VolumeTypeGP3,
+				awsv1.VolumeTypeIO1,
+				awsv1.VolumeTypeIO2,
+			}
+			v.Type = volumeTypes[c.Int31n(int32(len(volumeTypes)))]
+
+			switch v.Type {
+			case awsv1.VolumeTypeIO1, awsv1.VolumeTypeIO2, awsv1.VolumeTypeGP3:
+				// IOPS is supported for io1, io2, and gp3 volume types.
+			default:
+				// Clear IOPS for volume types that do not support it, as mapi2capi drops it with a warning.
+				v.IOPS = 0
+			}
+
 			// Override Throughput with a valid int32 value to avoid validation errors during conversion to MAPI.
 			// MAPI's ThroughputMib field is *int32, while CAPI's Throughput is *int64.
 			// The conversion validates and rejects values that exceed int32 range.

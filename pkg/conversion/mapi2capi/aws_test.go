@@ -642,4 +642,156 @@ var _ = Describe("mapi2capi AWS conversion", func() {
 			})
 		})
 	})
+
+	Context("block device IOPS conversion", func() {
+		type iopsTestInput struct {
+			blockDevices     []mapiv1beta1.BlockDeviceMappingSpec
+			isNonRoot        bool
+			expectedIOPS     int64
+			expectedWarnings []string
+		}
+
+		DescribeTable("should handle IOPS according to volume type",
+			func(in iopsTestInput) {
+				mapiMachine := awsMAPIMachineBase.WithProviderSpecBuilder(
+					awsBaseProviderSpec.WithBlockDevices(in.blockDevices),
+				).Build()
+
+				_, capaObj, warns, err := FromAWSMachineAndInfra(mapiMachine, infra).ToMachineAndInfrastructureMachine()
+				Expect(err).ToNot(HaveOccurred())
+				Expect(warns).To(matchers.ConsistOfSubstrings(in.expectedWarnings))
+
+				capaMachine, ok := capaObj.(*awsv1.AWSMachine)
+				Expect(ok).To(BeTrue())
+
+				if in.isNonRoot {
+					Expect(capaMachine.Spec.NonRootVolumes).To(HaveLen(1))
+					Expect(capaMachine.Spec.NonRootVolumes[0].IOPS).To(Equal(in.expectedIOPS))
+				} else {
+					Expect(capaMachine.Spec.RootVolume).ToNot(BeNil())
+					Expect(capaMachine.Spec.RootVolume.IOPS).To(Equal(in.expectedIOPS))
+				}
+			},
+			Entry("drops IOPS with warning for gp2 root volume", iopsTestInput{
+				blockDevices: []mapiv1beta1.BlockDeviceMappingSpec{{
+					EBS: &mapiv1beta1.EBSBlockDeviceSpec{
+						VolumeSize: ptr.To(int64(120)),
+						VolumeType: ptr.To("gp2"),
+						Iops:       ptr.To(int64(3000)),
+					},
+				}},
+				expectedIOPS: 0,
+				expectedWarnings: []string{
+					`spec.providerSpec.value.blockDevices[0].ebs.iops: Invalid value: 3000: iops is only supported for io1, io2, and gp3 volume types, ignoring value for volume type "gp2"`,
+				},
+			}),
+			Entry("drops IOPS with warning for gp2 non-root volume", iopsTestInput{
+				blockDevices: []mapiv1beta1.BlockDeviceMappingSpec{{
+					DeviceName: ptr.To("/dev/sdb"),
+					EBS: &mapiv1beta1.EBSBlockDeviceSpec{
+						VolumeSize: ptr.To(int64(50)),
+						VolumeType: ptr.To("gp2"),
+						Iops:       ptr.To(int64(3000)),
+					},
+				}},
+				isNonRoot:    true,
+				expectedIOPS: 0,
+				expectedWarnings: []string{
+					`spec.providerSpec.value.blockDevices[0].ebs.iops: Invalid value: 3000: iops is only supported for io1, io2, and gp3 volume types, ignoring value for volume type "gp2"`,
+				},
+			}),
+			Entry("drops IOPS with warning when volume type is unset", iopsTestInput{
+				blockDevices: []mapiv1beta1.BlockDeviceMappingSpec{{
+					EBS: &mapiv1beta1.EBSBlockDeviceSpec{
+						VolumeSize: ptr.To(int64(120)),
+						Iops:       ptr.To(int64(3000)),
+					},
+				}},
+				expectedIOPS: 0,
+				expectedWarnings: []string{
+					`spec.providerSpec.value.blockDevices[0].ebs.iops: Invalid value: 3000: iops is only supported for io1, io2, and gp3 volume types, ignoring value for volume type ""`,
+				},
+			}),
+			Entry("drops IOPS with warning for unsupported volume type st1", iopsTestInput{
+				blockDevices: []mapiv1beta1.BlockDeviceMappingSpec{{
+					EBS: &mapiv1beta1.EBSBlockDeviceSpec{
+						VolumeSize: ptr.To(int64(120)),
+						VolumeType: ptr.To("st1"),
+						Iops:       ptr.To(int64(3000)),
+					},
+				}},
+				expectedIOPS: 0,
+				expectedWarnings: []string{
+					`spec.providerSpec.value.blockDevices[0].ebs.iops: Invalid value: 3000: iops is only supported for io1, io2, and gp3 volume types, ignoring value for volume type "st1"`,
+				},
+			}),
+			Entry("does not warn for gp2 volume when IOPS is 0", iopsTestInput{
+				blockDevices: []mapiv1beta1.BlockDeviceMappingSpec{{
+					EBS: &mapiv1beta1.EBSBlockDeviceSpec{
+						VolumeSize: ptr.To(int64(120)),
+						VolumeType: ptr.To("gp2"),
+						Iops:       ptr.To(int64(0)),
+					},
+				}},
+				expectedIOPS:     0,
+				expectedWarnings: []string{},
+			}),
+			Entry("does not warn for gp2 volume when IOPS is nil", iopsTestInput{
+				blockDevices: []mapiv1beta1.BlockDeviceMappingSpec{{
+					EBS: &mapiv1beta1.EBSBlockDeviceSpec{
+						VolumeSize: ptr.To(int64(120)),
+						VolumeType: ptr.To("gp2"),
+					},
+				}},
+				expectedIOPS:     0,
+				expectedWarnings: []string{},
+			}),
+			Entry("preserves IOPS without warning for gp3 root volume", iopsTestInput{
+				blockDevices: []mapiv1beta1.BlockDeviceMappingSpec{{
+					EBS: &mapiv1beta1.EBSBlockDeviceSpec{
+						VolumeSize: ptr.To(int64(120)),
+						VolumeType: ptr.To("gp3"),
+						Iops:       ptr.To(int64(3000)),
+					},
+				}},
+				expectedIOPS:     3000,
+				expectedWarnings: []string{},
+			}),
+			Entry("preserves IOPS without warning for io1 root volume", iopsTestInput{
+				blockDevices: []mapiv1beta1.BlockDeviceMappingSpec{{
+					EBS: &mapiv1beta1.EBSBlockDeviceSpec{
+						VolumeSize: ptr.To(int64(120)),
+						VolumeType: ptr.To("io1"),
+						Iops:       ptr.To(int64(3000)),
+					},
+				}},
+				expectedIOPS:     3000,
+				expectedWarnings: []string{},
+			}),
+			Entry("preserves IOPS without warning for io2 root volume", iopsTestInput{
+				blockDevices: []mapiv1beta1.BlockDeviceMappingSpec{{
+					EBS: &mapiv1beta1.EBSBlockDeviceSpec{
+						VolumeSize: ptr.To(int64(120)),
+						VolumeType: ptr.To("io2"),
+						Iops:       ptr.To(int64(3000)),
+					},
+				}},
+				expectedIOPS:     3000,
+				expectedWarnings: []string{},
+			}),
+			Entry("preserves IOPS without warning for gp3 non-root volume", iopsTestInput{
+				blockDevices: []mapiv1beta1.BlockDeviceMappingSpec{{
+					DeviceName: ptr.To("/dev/sdb"),
+					EBS: &mapiv1beta1.EBSBlockDeviceSpec{
+						VolumeSize: ptr.To(int64(50)),
+						VolumeType: ptr.To("gp3"),
+						Iops:       ptr.To(int64(3000)),
+					},
+				}},
+				isNonRoot:        true,
+				expectedIOPS:     3000,
+				expectedWarnings: []string{},
+			}),
+		)
+	})
 })

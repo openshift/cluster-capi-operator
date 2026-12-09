@@ -312,12 +312,24 @@ func (f *awsProviderFuzzer) FuzzerFuncsMachineSet(codecs runtimeserializer.Codec
 			// may cause roundtrip conversion failures when the conversion logic ignores it.
 			ebs.DeprecatedDeleteOnTermination = nil
 
-			// Clear pointers to empty fields.
-			if ebs.VolumeType != nil && *ebs.VolumeType == "" {
-				ebs.VolumeType = nil
+			// Fuzz valid VolumeType values so that IOPS roundtrip behavior is exercised
+			// without triggering conversion warnings for unsupported volume types.
+			volumeTypes := []*string{
+				nil,
+				ptr.To(string(awsv1.VolumeTypeGP2)),
+				ptr.To(string(awsv1.VolumeTypeGP3)),
+				ptr.To(string(awsv1.VolumeTypeIO1)),
+				ptr.To(string(awsv1.VolumeTypeIO2)),
 			}
+			ebs.VolumeType = volumeTypes[c.Int31n(int32(len(volumeTypes)))]
 
-			if ebs.Iops != nil && *ebs.Iops == 0 {
+			switch awsv1.VolumeType(ptr.Deref(ebs.VolumeType, "")) {
+			case awsv1.VolumeTypeIO1, awsv1.VolumeTypeIO2, awsv1.VolumeTypeGP3:
+				if ebs.Iops != nil && *ebs.Iops == 0 {
+					ebs.Iops = nil
+				}
+			default:
+				// Clear Iops for volume types that do not support it, as mapi2capi drops it with a warning.
 				ebs.Iops = nil
 			}
 		},
