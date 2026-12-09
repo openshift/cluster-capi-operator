@@ -433,25 +433,25 @@ var _ = Describe("capi2mapi vSphere conversion", func() {
 			vm.Status = vmStatus
 
 			mapiMachine, warns, err := FromMachineAndVSphereMachineAndVSphereCluster(vsphereCAPIMachineBase, vm, vsphereCAPIVSphereClusterBase).ToMachine()
-			Expect(err).NotTo(HaveOccurred())
-			Expect(warns).To(BeEmpty())
-			Expect(mapiMachine.Status.ProviderStatus).NotTo(BeNil())
+			Expect(err).NotTo(HaveOccurred(), "the Machine must convert")
+			Expect(warns).To(BeEmpty(), "the Machine conversion must not warn")
+			Expect(mapiMachine.Status.ProviderStatus).NotTo(BeNil(), "the Machine must report a provider status")
 
 			var got mapiv1beta1.VSphereMachineProviderStatus
-			Expect(json.Unmarshal(mapiMachine.Status.ProviderStatus.Raw, &got)).To(Succeed())
-			Expect(ptr.Deref(got.InstanceState, "<nil>")).To(Equal(wantInstanceState))
-			Expect(got.Conditions).To(HaveLen(1))
-			Expect(got.Conditions[0].Type).To(Equal(string(mapiv1beta1.MachineCreation)))
-			Expect(got.Conditions[0].Status).To(Equal(wantCreationStatus))
-			Expect(got.Conditions[0].Message).To(Equal(wantMessage))
+			Expect(json.Unmarshal(mapiMachine.Status.ProviderStatus.Raw, &got)).To(Succeed(), "the provider status must decode")
+			Expect(ptr.Deref(got.InstanceState, "<nil>")).To(Equal(wantInstanceState), "the instance state must not be derived from the provisioning signal")
+			Expect(got.Conditions).To(HaveLen(1), "the provider status must report only the MachineCreation condition")
+			Expect(got.Conditions[0].Type).To(Equal(string(mapiv1beta1.MachineCreation)), "the reported condition must be MachineCreation")
+			Expect(got.Conditions[0].Status).To(Equal(wantCreationStatus), "the MachineCreation status must follow the provisioning signal")
+			Expect(got.Conditions[0].Message).To(Equal(wantMessage), "the MachineCreation message must describe the provisioning signal")
 
 			switch wantCreationStatus {
 			case metav1.ConditionTrue:
-				Expect(got.Conditions[0].Reason).To(Equal(mapiv1beta1.MachineCreationSucceededConditionReason))
+				Expect(got.Conditions[0].Reason).To(Equal(mapiv1beta1.MachineCreationSucceededConditionReason), "ready machines must report creation success")
 			case metav1.ConditionUnknown:
 				Expect(got.Conditions[0].Reason).To(Equal("MachineCreationPending"), "waiting must not be reported as creation failure")
 			default:
-				Expect(got.Conditions[0].Reason).To(Equal(mapiv1beta1.MachineCreationFailedConditionReason))
+				Expect(got.Conditions[0].Reason).To(Equal(mapiv1beta1.MachineCreationFailedConditionReason), "not ready machines must report creation failure")
 			}
 		},
 		Entry("legacy provisioning wait is pending",
@@ -577,12 +577,11 @@ var _ = Describe("capi2mapi vSphere conversion", func() {
 		),
 	)
 })
-
 var _ = Describe("Unsupported vSphere fields", func() {
 	DescribeTable("should reject unsupported fields in Machines and MachineSets",
 		func(rawSpec, fieldName string) {
 			spec := vspherev1.VSphereMachineSpec{}
-			Expect(json.Unmarshal([]byte(rawSpec), &spec)).To(Succeed())
+			Expect(json.Unmarshal([]byte(rawSpec), &spec)).To(Succeed(), "the test input must be a valid VSphereMachineSpec")
 			spec.Template = "test-template"
 			spec.CloneMode = vspherev1.FullClone
 
@@ -595,9 +594,9 @@ var _ = Describe("Unsupported vSphere fields", func() {
 			_, _, err := FromMachineAndVSphereMachineAndVSphereCluster(
 				&clusterv1.Machine{}, &vspherev1.VSphereMachine{Spec: spec}, cluster).ToMachine()
 			if fieldName == "" {
-				Expect(err).NotTo(HaveOccurred())
+				Expect(err).NotTo(HaveOccurred(), "a supported Machine field must convert")
 			} else {
-				Expect(err).To(MatchError(ContainSubstring("spec." + fieldName)))
+				Expect(err).To(MatchError(ContainSubstring("spec."+fieldName)), "the unsupported Machine field must be reported")
 			}
 
 			template := &vspherev1.VSphereMachineTemplate{Spec: vspherev1.VSphereMachineTemplateSpec{
@@ -607,9 +606,9 @@ var _ = Describe("Unsupported vSphere fields", func() {
 
 			_, _, err = FromMachineSetAndVSphereMachineTemplateAndVSphereCluster(machineSet, template, cluster).ToMachineSet()
 			if fieldName == "" {
-				Expect(err).NotTo(HaveOccurred())
+				Expect(err).NotTo(HaveOccurred(), "a supported MachineSet field must convert")
 			} else {
-				Expect(err).To(MatchError(ContainSubstring("spec." + fieldName)))
+				Expect(err).To(MatchError(ContainSubstring("spec."+fieldName)), "the unsupported MachineSet field must be reported")
 			}
 		},
 		Entry("when network devices exceed the Machine API limit", `{"network":{"devices":[`+strings.TrimSuffix(strings.Repeat(`{"networkName":"net","dhcp4":true},`, 11), ",")+`]}}`, "network.devices"),
@@ -682,7 +681,6 @@ var _ = Describe("Unsupported vSphere fields", func() {
 		Entry("when pciDevices is configured", `{"pciDevices":[{"deviceId":1,"vendorId":1}]}`, "pciDevices"),
 	)
 })
-
 var _ = Describe("vSphere disk names and inventory metadata", func() {
 	DescribeTable("should limit named disks and reject legacy resizes", func(namedCount, legacyCount int, denied bool) {
 		vm := &vspherev1.VSphereMachine{}
@@ -746,7 +744,6 @@ var _ = Describe("vSphere disk names and inventory metadata", func() {
 		Entry("overlong names", strings.Repeat("t", 64), strings.Repeat("d", 64), map[string]string{}),
 	)
 })
-
 var _ = Describe("vSphere conversion guards", func() {
 	DescribeTable("should reject nil MachineSet constructor inputs without panicking", func(ms *clusterv1.MachineSet, template *vspherev1.VSphereMachineTemplate, cluster *vspherev1.VSphereCluster) {
 		_, _, err := FromMachineSetAndVSphereMachineTemplateAndVSphereCluster(ms, template, cluster).ToMachineSet()
@@ -814,13 +811,12 @@ var _ = Describe("vSphere conversion guards", func() {
 		Entry("neither bootstrap source", false, "", false),
 	)
 })
-
 var _ = Describe("vSphere IPAM mappings", func() {
 	It("should reject a nil API group", func() {
 		network := vspherev1.NetworkSpec{Devices: []vspherev1.NetworkDeviceSpec{{AddressesFromPools: []corev1.TypedLocalObjectReference{{Kind: "InClusterIPPool", Name: "pool"}}}}}
 		_, errs := convertCAPVNetworkSpecToMAPI(field.NewPath("spec", "network"), network)
-		Expect(errs).To(HaveLen(1))
-		Expect(errs[0].Field).To(Equal("spec.network.devices[0].addressesFromPools[0]"))
+		Expect(errs).To(HaveLen(1), "a nil pool API group must be rejected")
+		Expect(errs[0].Field).To(Equal("spec.network.devices[0].addressesFromPools[0]"), "the pool reference field must be reported")
 	})
 
 	DescribeTable("should validate pool references", func(group, kind, resource string) {
@@ -828,14 +824,14 @@ var _ = Describe("vSphere IPAM mappings", func() {
 
 		converted, errs := convertCAPVNetworkSpecToMAPI(field.NewPath("spec", "network"), network)
 		if resource == "" {
-			Expect(errs).To(HaveLen(1))
-			Expect(errs[0].Field).To(Equal("spec.network.devices[0].addressesFromPools[0]"))
+			Expect(errs).To(HaveLen(1), "an unresolvable pool reference must be rejected")
+			Expect(errs[0].Field).To(Equal("spec.network.devices[0].addressesFromPools[0]"), "the pool reference field must be reported")
 
 			return
 		}
 
-		Expect(errs).To(BeEmpty())
-		Expect(converted.Devices[0].AddressesFromPools[0].Resource).To(Equal(resource))
+		Expect(errs).To(BeEmpty(), "a resolvable pool reference must not report errors")
+		Expect(converted.Devices[0].AddressesFromPools[0].Resource).To(Equal(resource), "the pool resource must be mapped from the CAPV kind")
 	},
 		Entry("namespaced pool", "ipam.cluster.x-k8s.io", "InClusterIPPool", "inclusterippools"),
 		Entry("global pool", "ipam.cluster.x-k8s.io", "GlobalInClusterIPPool", "globalinclusterippools"),
@@ -844,47 +840,46 @@ var _ = Describe("vSphere IPAM mappings", func() {
 		Entry("missing group", "", "InClusterIPPool", ""),
 	)
 })
-
 var _ = Describe("vSphere explicit defaults", func() {
 	DescribeTable("should compare supported round-trip specs independently", func(mode vspherev1.CloneMode, powerOffMode vspherev1.VirtualMachinePowerOpMode, addresses []string, pools []corev1.TypedLocalObjectReference) {
 		machine := &clusterv1.Machine{ObjectMeta: metav1.ObjectMeta{Name: "worker", Namespace: "openshift-cluster-api"}, Spec: clusterv1.MachineSpec{ClusterName: "test-cluster", Bootstrap: clusterv1.Bootstrap{DataSecretName: ptr.To("worker-user-data")}}}
 		vm := &vspherev1.VSphereMachine{Spec: vspherev1.VSphereMachineSpec{VirtualMachineCloneSpec: vspherev1.VirtualMachineCloneSpec{Template: "worker-template", Server: "vcenter.example.com", Datacenter: "dc", CloneMode: mode, Network: vspherev1.NetworkSpec{Devices: []vspherev1.NetworkDeviceSpec{{NetworkName: "worker-network", DHCP4: len(addresses) == 0 && len(pools) == 0, IPAddrs: addresses, AddressesFromPools: pools}}}}, PowerOffMode: powerOffMode}}
 		original := vm.DeepCopy()
 		converted, warnings, err := FromMachineAndVSphereMachineAndVSphereCluster(machine, vm, &vspherev1.VSphereCluster{}).ToMachine()
-		Expect(err).NotTo(HaveOccurred())
-		Expect(warnings).To(BeEmpty())
+		Expect(err).NotTo(HaveOccurred(), "the Machine must convert to Machine API")
+		Expect(warnings).To(BeEmpty(), "the Machine conversion must not warn")
 
 		_, object, warnings, err := mapi2capi.FromVSphereMachineAndInfra(converted, &configv1.Infrastructure{Status: configv1.InfrastructureStatus{InfrastructureName: "test-cluster"}}).ToMachineAndInfrastructureMachine()
-		Expect(err).NotTo(HaveOccurred())
-		Expect(warnings).To(BeEmpty())
+		Expect(err).NotTo(HaveOccurred(), "the Machine must convert back to Cluster API")
+		Expect(warnings).To(BeEmpty(), "the reverse conversion must not warn")
 
 		expected := original.DeepCopy()
 		expected.Spec.PowerOffMode = vspherev1.VirtualMachinePowerOpModeHard
-		Expect(object).To(HaveField("Spec", Equal(expected.Spec)))
-		Expect(vm).To(Equal(original))
+		Expect(object).To(HaveField("Spec", Equal(expected.Spec)), "the supported spec must survive the round trip")
+		Expect(vm).To(Equal(original), "conversion must not mutate the source VSphereMachine")
 
 		machineSet := &clusterv1.MachineSet{ObjectMeta: machine.ObjectMeta, Spec: clusterv1.MachineSetSpec{Template: clusterv1.MachineTemplateSpec{Spec: machine.Spec}}}
 		template := &vspherev1.VSphereMachineTemplate{Spec: vspherev1.VSphereMachineTemplateSpec{Template: vspherev1.VSphereMachineTemplateResource{Spec: original.Spec}}}
 		originalTemplate := template.DeepCopy()
 		convertedSet, warnings, err := FromMachineSetAndVSphereMachineTemplateAndVSphereCluster(machineSet, template, &vspherev1.VSphereCluster{}).ToMachineSet()
-		Expect(err).NotTo(HaveOccurred())
-		Expect(warnings).To(BeEmpty())
+		Expect(err).NotTo(HaveOccurred(), "the MachineSet must convert to Machine API")
+		Expect(warnings).To(BeEmpty(), "the MachineSet conversion must not warn")
 		_, returnedTemplate, warnings, err := mapi2capi.FromVSphereMachineSetAndInfra(convertedSet, &configv1.Infrastructure{Status: configv1.InfrastructureStatus{InfrastructureName: "test-cluster"}}).ToMachineSetAndMachineTemplate()
-		Expect(err).NotTo(HaveOccurred())
-		Expect(warnings).To(BeEmpty())
-		Expect(returnedTemplate).To(HaveField("Spec.Template.Spec", Equal(expected.Spec)))
-		Expect(template).To(Equal(originalTemplate))
+		Expect(err).NotTo(HaveOccurred(), "the MachineSet must convert back to Cluster API")
+		Expect(warnings).To(BeEmpty(), "the reverse MachineSet conversion must not warn")
+		Expect(returnedTemplate).To(HaveField("Spec.Template.Spec", Equal(expected.Spec)), "the supported template spec must survive the round trip")
+		Expect(template).To(Equal(originalTemplate), "conversion must not mutate the source VSphereMachineTemplate")
 
 		By("Keeping the Machine API omitted-clone-mode default as explicit fullClone")
 
 		var providerSpec mapiv1beta1.VSphereMachineProviderSpec
-		Expect(json.Unmarshal(converted.Spec.ProviderSpec.Value.Raw, &providerSpec)).To(Succeed())
+		Expect(json.Unmarshal(converted.Spec.ProviderSpec.Value.Raw, &providerSpec)).To(Succeed(), "the converted provider spec must decode")
 		providerSpec.CloneMode = ""
 		converted.Spec.ProviderSpec.Value.Raw, err = json.Marshal(providerSpec)
-		Expect(err).NotTo(HaveOccurred())
+		Expect(err).NotTo(HaveOccurred(), "the trimmed provider spec must encode")
 		_, defaulted, _, err := mapi2capi.FromVSphereMachineAndInfra(converted, &configv1.Infrastructure{Status: configv1.InfrastructureStatus{InfrastructureName: "test-cluster"}}).ToMachineAndInfrastructureMachine()
-		Expect(err).NotTo(HaveOccurred())
-		Expect(defaulted).To(HaveField("Spec.CloneMode", Equal(vspherev1.FullClone)))
+		Expect(err).NotTo(HaveOccurred(), "an omitted clone mode must still convert")
+		Expect(defaulted).To(HaveField("Spec.CloneMode", Equal(vspherev1.FullClone)), "an omitted clone mode must default to fullClone")
 	},
 		Entry("full clone with omitted power-off mode and DHCP enabled", vspherev1.FullClone, vspherev1.VirtualMachinePowerOpMode(""), []string(nil), []corev1.TypedLocalObjectReference(nil)),
 		Entry("linked clone with hard power-off and static address", vspherev1.LinkedClone, vspherev1.VirtualMachinePowerOpModeHard, []string{"192.0.2.10"}, []corev1.TypedLocalObjectReference(nil)),
@@ -1047,8 +1042,8 @@ var _ = Describe("vSphere explicit defaults", func() {
 
 	It("should reject omitted CAPV clone mode rather than guess snapshot availability", func() {
 		_, _, err := FromMachineAndVSphereMachineAndVSphereCluster(&clusterv1.Machine{}, &vspherev1.VSphereMachine{}, &vspherev1.VSphereCluster{}).ToMachine()
-		Expect(err).To(MatchError(ContainSubstring("cloneMode must be explicitly set")))
+		Expect(err).To(MatchError(ContainSubstring("cloneMode must be explicitly set")), "an omitted Machine clone mode must be rejected")
 		_, _, err = FromMachineSetAndVSphereMachineTemplateAndVSphereCluster(&clusterv1.MachineSet{}, &vspherev1.VSphereMachineTemplate{}, &vspherev1.VSphereCluster{}).ToMachineSet()
-		Expect(err).To(MatchError(ContainSubstring("cloneMode must be explicitly set")))
+		Expect(err).To(MatchError(ContainSubstring("cloneMode must be explicitly set")), "an omitted MachineSet clone mode must be rejected")
 	})
 })

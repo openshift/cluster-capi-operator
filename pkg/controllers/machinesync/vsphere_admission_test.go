@@ -66,11 +66,11 @@ var _ = Describe("Unsupported vSphere fields admission", Ordered, func() {
 			test.GenerateSchemalessSpecStatusCRD(schema.GroupVersionKind{Group: "infrastructure.cluster.x-k8s.io", Version: "v1beta1", Kind: "VSphereMachine"}),
 			test.GenerateSchemalessSpecStatusCRD(schema.GroupVersionKind{Group: "infrastructure.cluster.x-k8s.io", Version: "v1beta1", Kind: "VSphereMachineTemplate"}),
 		}})
-		Expect(err).NotTo(HaveOccurred())
+		Expect(err).NotTo(HaveOccurred(), "the vSphere CRDs must install")
 
 		namespace = &corev1.Namespace{ObjectMeta: metav1.ObjectMeta{GenerateName: "vsphere-admission-"}}
-		Expect(k8sClient.Create(ctx, namespace)).To(Succeed())
-		DeferCleanup(func() { Expect(k8sClient.Delete(ctx, namespace)).To(Succeed()) })
+		Expect(k8sClient.Create(ctx, namespace)).To(Succeed(), "the test namespace must be created")
+		DeferCleanup(func() { Expect(k8sClient.Delete(ctx, namespace)).To(Succeed(), "the test namespace must be deleted") })
 
 		for _, kind := range []string{"VSphereMachine", "VSphereMachineTemplate"} {
 			obj := newObject(kind)
@@ -84,8 +84,8 @@ var _ = Describe("Unsupported vSphere fields admission", Ordered, func() {
 
 			devicesPath := append(path[:len(path)-1], "network", "devices")
 			Expect(unstructured.SetNestedField(obj.Object, []interface{}{}, devicesPath...)).To(Succeed(), "legacy %s fixture must exercise empty-network cleanup", kind)
-			Expect(k8sClient.Create(ctx, obj)).To(Succeed())
-			DeferCleanup(func() { Expect(k8sClient.Delete(ctx, obj)).To(Succeed()) })
+			Expect(k8sClient.Create(ctx, obj)).To(Succeed(), "a legacy %s without cloneMode must be created", kind)
+			DeferCleanup(func() { Expect(k8sClient.Delete(ctx, obj)).To(Succeed(), "the legacy %s must be deleted", kind) })
 
 			legacyObjects = append(legacyObjects, obj)
 		}
@@ -118,7 +118,7 @@ var _ = Describe("Unsupported vSphere fields admission", Ordered, func() {
 		}
 
 		data, err := os.ReadFile("../../../capi-operator-manifests/vsphere/manifests.yaml")
-		Expect(err).NotTo(HaveOccurred())
+		Expect(err).NotTo(HaveOccurred(), "the vSphere manifests must be readable")
 
 		decoder := yaml.NewYAMLOrJSONDecoder(bytes.NewReader(data), 4096)
 
@@ -130,9 +130,9 @@ var _ = Describe("Unsupported vSphere fields admission", Ordered, func() {
 				break
 			}
 
-			Expect(err).NotTo(HaveOccurred())
+			Expect(err).NotTo(HaveOccurred(), "the manifests must decode")
 			decoded, _, err := unstructured.UnstructuredJSONScheme.Decode(raw.Raw, nil, nil)
-			Expect(err).NotTo(HaveOccurred())
+			Expect(err).NotTo(HaveOccurred(), "each manifest must decode to an unstructured object")
 
 			u := decoded.(*unstructured.Unstructured)
 
@@ -140,25 +140,25 @@ var _ = Describe("Unsupported vSphere fields admission", Ordered, func() {
 
 			if u.GetKind() == "ValidatingAdmissionPolicyBinding" {
 				binding := &admissionv1.ValidatingAdmissionPolicyBinding{}
-				Expect(runtime.DefaultUnstructuredConverter.FromUnstructured(u.Object, binding)).To(Succeed())
+				Expect(runtime.DefaultUnstructuredConverter.FromUnstructured(u.Object, binding)).To(Succeed(), "the binding manifest must decode")
 				binding.Spec.MatchResources.NamespaceSelector = &metav1.LabelSelector{MatchLabels: map[string]string{"kubernetes.io/metadata.name": namespace.Name}}
 				policy = binding
 			} else if u.GetKind() == "ValidatingAdmissionPolicy" {
 				vap := &admissionv1.ValidatingAdmissionPolicy{}
-				Expect(runtime.DefaultUnstructuredConverter.FromUnstructured(u.Object, vap)).To(Succeed())
+				Expect(runtime.DefaultUnstructuredConverter.FromUnstructured(u.Object, vap)).To(Succeed(), "the policy manifest must decode")
 				policy = vap
 			} else {
 				continue
 			}
 
-			Expect(k8sClient.Create(ctx, policy)).To(Succeed())
-			DeferCleanup(func() { Expect(k8sClient.Delete(ctx, policy)).To(Succeed()) })
+			Expect(k8sClient.Create(ctx, policy)).To(Succeed(), "the shipped admission policy must be created")
+			DeferCleanup(func() { Expect(k8sClient.Delete(ctx, policy)).To(Succeed(), "the admission policy must be deleted") })
 		}
 
 		sentinel := newObject("VSphereMachine")
-		Expect(unstructured.SetNestedField(sentinel.Object, "unsupported", "spec", "thumbprint")).To(Succeed())
+		Expect(unstructured.SetNestedField(sentinel.Object, "unsupported", "spec", "thumbprint")).To(Succeed(), "the unsupported-field sentinel must be built")
 		Eventually(func() error { return k8sClient.Create(ctx, sentinel, client.DryRunAll) }, setupTimeout).
-			Should(MatchError(ContainSubstring("thumbprint is not supported")))
+			Should(MatchError(ContainSubstring("thumbprint is not supported")), "installed policies must deny unsupported fields")
 	})
 
 	DescribeTable("should allow legacy clone-mode and empty-network finalizer-only updates", func(index int) {
@@ -230,7 +230,7 @@ var _ = Describe("Unsupported vSphere fields admission", Ordered, func() {
 
 	It("should warn that macAddr is not yet honored", func() {
 		warningClient, warnings, err := admissiontestutils.SetupClientWithWarningCollector(cfg, k8sClient.Scheme())
-		Expect(err).NotTo(HaveOccurred())
+		Expect(err).NotTo(HaveOccurred(), "the warning collector client must be created")
 
 		for _, kind := range []string{"VSphereMachine", "VSphereMachineTemplate"} {
 			obj := newObject(kind)
@@ -240,22 +240,22 @@ var _ = Describe("Unsupported vSphere fields admission", Ordered, func() {
 				path = []string{"spec", "template", "spec", "network", "devices"}
 			}
 
-			Expect(unstructured.SetNestedSlice(obj.Object, []interface{}{map[string]interface{}{"networkName": "test-network", "dhcp4": true, "macAddr": "02:00:00:00:00:01"}}, path...)).To(Succeed())
+			Expect(unstructured.SetNestedSlice(obj.Object, []interface{}{map[string]interface{}{"networkName": "test-network", "dhcp4": true, "macAddr": "02:00:00:00:00:01"}}, path...)).To(Succeed(), "the macAddr fixture must be built for %s", kind)
 			warnings.Reset()
 			Eventually(func(g Gomega) {
-				g.Expect(warningClient.Create(ctx, obj, client.DryRunAll)).To(Succeed())
-				g.Expect(warnings.Messages()).To(ContainElement(ContainSubstring("macAddr is not yet supported")))
+				g.Expect(warningClient.Create(ctx, obj, client.DryRunAll)).To(Succeed(), "a supported macAddr field must be admitted")
+				g.Expect(warnings.Messages()).To(ContainElement(ContainSubstring("macAddr is not yet supported")), "an accepted macAddr must warn that it is not yet honored")
 			}, setupTimeout).Should(Succeed())
 		}
 	})
 
 	DescribeTable("should validate child template metadata", func(field string, values map[string]interface{}, denied bool) {
 		obj := newObject("VSphereMachineTemplate")
-		Expect(k8sClient.Create(ctx, obj)).To(Succeed())
+		Expect(k8sClient.Create(ctx, obj)).To(Succeed(), "the template fixture must be created")
 		stored := obj.DeepCopy()
 
-		DeferCleanup(func() { Expect(k8sClient.Delete(ctx, stored)).To(Succeed()) })
-		Expect(unstructured.SetNestedField(obj.Object, values, "spec", "template", "metadata", field)).To(Succeed())
+		DeferCleanup(func() { Expect(k8sClient.Delete(ctx, stored)).To(Succeed(), "the template fixture must be deleted") })
+		Expect(unstructured.SetNestedField(obj.Object, values, "spec", "template", "metadata", field)).To(Succeed(), "the %s fixture must be built", field)
 
 		expected := Succeed()
 
@@ -355,10 +355,10 @@ var _ = Describe("Unsupported vSphere fields admission", Ordered, func() {
 
 		DescribeTable("should validate create and update", func(field string, value interface{}, denied bool, messages ...string) {
 			obj := newObject(kind)
-			Expect(k8sClient.Create(ctx, obj)).To(Succeed())
+			Expect(k8sClient.Create(ctx, obj)).To(Succeed(), "the %s fixture must be created", kind)
 			stored := obj.DeepCopy()
 
-			DeferCleanup(func() { Expect(k8sClient.Delete(ctx, stored)).To(Succeed()) })
+			DeferCleanup(func() { Expect(k8sClient.Delete(ctx, stored)).To(Succeed(), "the %s fixture must be deleted", kind) })
 
 			path := []string{"spec"}
 			if kind == "VSphereMachineTemplate" {
@@ -369,7 +369,7 @@ var _ = Describe("Unsupported vSphere fields admission", Ordered, func() {
 				if value == nil {
 					unstructured.RemoveNestedField(obj.Object, append(path, field)...)
 				} else {
-					Expect(unstructured.SetNestedField(obj.Object, value, append(path, field)...)).To(Succeed())
+					Expect(unstructured.SetNestedField(obj.Object, value, append(path, field)...)).To(Succeed(), "the %s fixture must be built", field)
 				}
 			}
 
@@ -380,9 +380,9 @@ var _ = Describe("Unsupported vSphere fields admission", Ordered, func() {
 
 			err := k8sClient.Update(ctx, obj, client.DryRunAll)
 			if denied {
-				Expect(err).To(MatchError(ContainSubstring(message)))
+				Expect(err).To(MatchError(ContainSubstring(message)), "an update must be denied with %q", message)
 			} else {
-				Expect(err).NotTo(HaveOccurred())
+				Expect(err).NotTo(HaveOccurred(), "a supported update must be admitted")
 			}
 
 			obj.SetResourceVersion("")
@@ -390,9 +390,9 @@ var _ = Describe("Unsupported vSphere fields admission", Ordered, func() {
 
 			err = k8sClient.Create(ctx, obj, client.DryRunAll)
 			if denied {
-				Expect(err).To(MatchError(ContainSubstring(message)))
+				Expect(err).To(MatchError(ContainSubstring(message)), "a create must be denied with %q", message)
 			} else {
-				Expect(err).NotTo(HaveOccurred())
+				Expect(err).NotTo(HaveOccurred(), "a supported create must be admitted")
 			}
 		},
 			Entry("omitted unsupported fields", "", nil, false),
@@ -474,13 +474,15 @@ var _ = Describe("Unsupported vSphere fields admission", Ordered, func() {
 	Context("with upstream CAPV CRDs", func() {
 		BeforeAll(func() {
 			_, err := envtest.InstallCRDs(cfg, envtest.CRDInstallOptions{Paths: []string{"testdata/vsphere"}, ErrorIfPathMissing: true})
-			Expect(err).NotTo(HaveOccurred())
+			Expect(err).NotTo(HaveOccurred(), "the upstream CAPV CRDs must install")
 		})
 
 		DescribeTable("should allow legacy finalizer removal across version defaults", func(kind string) {
 			legacyNamespace := &corev1.Namespace{ObjectMeta: metav1.ObjectMeta{GenerateName: "vsphere-legacy-"}}
-			Expect(k8sClient.Create(ctx, legacyNamespace)).To(Succeed())
-			DeferCleanup(func() { Expect(k8sClient.Delete(ctx, legacyNamespace)).To(Succeed()) })
+			Expect(k8sClient.Create(ctx, legacyNamespace)).To(Succeed(), "the legacy namespace must be created")
+			DeferCleanup(func() {
+				Expect(k8sClient.Delete(ctx, legacyNamespace)).To(Succeed(), "the legacy namespace must be deleted")
+			})
 
 			obj := newObject(kind)
 			obj.SetNamespace(legacyNamespace.Name)
@@ -503,19 +505,19 @@ var _ = Describe("Unsupported vSphere fields admission", Ordered, func() {
 					obj.SetFinalizers(nil)
 
 					return k8sClient.Update(ctx, obj)
-				}, setupTimeout).Should(Succeed())
-				Expect(k8sClient.Delete(ctx, obj)).To(Succeed())
+				}, setupTimeout).Should(Succeed(), "the legacy %s finalizer must be removable", kind)
+				Expect(k8sClient.Delete(ctx, obj)).To(Succeed(), "the legacy %s must be deleted", kind)
 			})
 
 			binding := &admissionv1.ValidatingAdmissionPolicyBinding{}
-			Expect(k8sClient.Get(ctx, client.ObjectKey{Name: "openshift-cluster-api-unsupported-vsphere-spec-fields"}, binding)).To(Succeed())
+			Expect(k8sClient.Get(ctx, client.ObjectKey{Name: "openshift-cluster-api-unsupported-vsphere-spec-fields"}, binding)).To(Succeed(), "the shipped policy binding must exist")
 			originalSelector := binding.Spec.MatchResources.NamespaceSelector.DeepCopy()
 			binding.Spec.MatchResources.NamespaceSelector = &metav1.LabelSelector{MatchExpressions: []metav1.LabelSelectorRequirement{{Key: "kubernetes.io/metadata.name", Operator: metav1.LabelSelectorOpIn, Values: []string{namespace.Name, legacyNamespace.Name}}}}
-			Expect(k8sClient.Update(ctx, binding)).To(Succeed())
+			Expect(k8sClient.Update(ctx, binding)).To(Succeed(), "the binding must be widened to the legacy namespace")
 			DeferCleanup(func() {
-				Expect(k8sClient.Get(ctx, client.ObjectKeyFromObject(binding), binding)).To(Succeed())
+				Expect(k8sClient.Get(ctx, client.ObjectKeyFromObject(binding), binding)).To(Succeed(), "the binding must be readable for restore")
 				binding.Spec.MatchResources.NamespaceSelector = originalSelector
-				Expect(k8sClient.Update(ctx, binding)).To(Succeed())
+				Expect(k8sClient.Update(ctx, binding)).To(Succeed(), "the binding must be restored")
 			})
 
 			sentinel := obj.DeepCopy()
@@ -550,23 +552,23 @@ var _ = Describe("Unsupported vSphere fields admission", Ordered, func() {
 					if value == nil {
 						unstructured.RemoveNestedField(obj.Object, append(path, field)...)
 					} else {
-						Expect(unstructured.SetNestedField(obj.Object, value, append(path, field)...)).To(Succeed())
+						Expect(unstructured.SetNestedField(obj.Object, value, append(path, field)...)).To(Succeed(), "the %s fixture must be built", field)
 					}
 				}
 
 				err := k8sClient.Create(ctx, obj, client.DryRunAll)
 				if version == "v1beta2" && field == "cloneMode" && value == "" {
 					// v1beta2 rejects empty enum values before admission; omission still exercises CEL.
-					Expect(apierrors.IsInvalid(err)).To(BeTrue())
-					Expect(err).To(MatchError(ContainSubstring("cloneMode: Unsupported value")))
+					Expect(apierrors.IsInvalid(err)).To(BeTrue(), "the API server must reject the value as invalid")
+					Expect(err).To(MatchError(ContainSubstring("cloneMode: Unsupported value")), "v1beta2 must reject an empty clone mode before admission")
 
 					return
 				}
 
 				if denied {
-					Expect(err).To(MatchError(ContainSubstring("denied request: " + strings.Join(path, ".") + "." + field + " is not supported")))
+					Expect(err).To(MatchError(ContainSubstring("denied request: "+strings.Join(path, ".")+"."+field+" is not supported")), "the generated %s policy must deny the field", version)
 				} else {
-					Expect(err).NotTo(HaveOccurred())
+					Expect(err).NotTo(HaveOccurred(), "the generated %s policy must admit the field", version)
 				}
 			},
 				Entry("control", "", nil, false),
@@ -589,9 +591,11 @@ var _ = Describe("Unsupported vSphere fields admission", Ordered, func() {
 			It("should accept unchanged updates", func() {
 				obj := newObject(kind)
 				obj.SetAPIVersion("infrastructure.cluster.x-k8s.io/" + version)
-				Expect(k8sClient.Create(ctx, obj)).To(Succeed())
-				DeferCleanup(func() { Expect(k8sClient.Delete(ctx, obj)).To(Succeed()) })
-				Expect(k8sClient.Update(ctx, obj, client.DryRunAll)).To(Succeed())
+				Expect(k8sClient.Create(ctx, obj)).To(Succeed(), "the unchanged %s fixture must be created", kind)
+				DeferCleanup(func() {
+					Expect(k8sClient.Delete(ctx, obj)).To(Succeed(), "the unchanged %s fixture must be deleted", kind)
+				})
+				Expect(k8sClient.Update(ctx, obj, client.DryRunAll)).To(Succeed(), "an unchanged update must be admitted")
 			})
 		},
 			Entry("v1beta1 Machine", "v1beta1", "VSphereMachine"),

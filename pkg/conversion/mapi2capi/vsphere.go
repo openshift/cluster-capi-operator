@@ -319,7 +319,14 @@ func preserveMachineZoneLabel(mapiMachine *mapiv1beta1.Machine, capiMachine *clu
 // Machines with at most one MachineSet owner, so a single owner of that kind identifies the parent whose selector the
 // converted Machine has to satisfy.
 func ownedByMachineSet(machine *mapiv1beta1.Machine) bool {
-	return len(machine.OwnerReferences) == 1 && machine.OwnerReferences[0].Kind == machineSetKind
+	if len(machine.OwnerReferences) != 1 {
+		return false
+	}
+
+	ownerReference := machine.OwnerReferences[0]
+
+	return ownerReference.Kind == machineSetKind &&
+		ownerReference.APIVersion == mapiv1beta1.GroupVersion.String()
 }
 
 // toVSphereMachine converts a MAPI VSphereMachineProviderConfig to a CAPI VSphereMachine.

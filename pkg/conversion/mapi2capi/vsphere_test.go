@@ -518,9 +518,9 @@ var _ = Describe("mapi2capi VSphere conversion", func() {
 		}).Build()
 
 		machine, template, _, err := FromVSphereMachineSetAndInfra(machineSet, infra).ToMachineSetAndMachineTemplate()
-		Expect(err).To(MatchError(ContainSubstring("error unmarshalling providerSpec")))
-		Expect(machine).To(BeNil())
-		Expect(template).To(BeNil())
+		Expect(err).To(MatchError(ContainSubstring("error unmarshalling providerSpec")), "an unparseable provider spec must be reported")
+		Expect(machine).To(BeNil(), "no Machine must be returned for an unparseable provider spec")
+		Expect(template).To(BeNil(), "no MachineTemplate must be returned for an unparseable provider spec")
 	})
 
 	It("should keep an empty zone selector label", func() {
@@ -534,7 +534,7 @@ var _ = Describe("mapi2capi VSphere conversion", func() {
 			Build()
 
 		capiMachineSet, _, _, err := FromVSphereMachineSetAndInfra(machineSet, infra).ToMachineSetAndMachineTemplate()
-		Expect(err).NotTo(HaveOccurred())
+		Expect(err).NotTo(HaveOccurred(), "a MachineSet selecting an empty zone must convert")
 		Expect(capiMachineSet.Spec.Template.Labels).To(HaveKeyWithValue(consts.MAPIMachineMetadataLabelZone, ""), "empty zone label must survive conversion")
 		Expect(capiMachineSet.Validate()).To(BeEmpty(), "converted MachineSet must satisfy its selector/template contract")
 	})
@@ -542,11 +542,11 @@ var _ = Describe("mapi2capi VSphere conversion", func() {
 	It("should keep the zone label selected on by a MachineSet", func() {
 		machine := vsphereMAPIMachineBase.
 			WithLabel(consts.MAPIMachineMetadataLabelZone, "zone-1").
-			WithOwnerReferences([]metav1.OwnerReference{{Kind: "MachineSet", Name: "zone-1"}}).
+			WithOwnerReferences([]metav1.OwnerReference{{Kind: "MachineSet", APIVersion: mapiv1beta1.GroupVersion.String(), Name: "zone-1"}}).
 			Build()
 
 		capiMachine, capvMachine, _, err := FromVSphereMachineAndInfra(machine, infra).ToMachineAndInfrastructureMachine()
-		Expect(err).NotTo(HaveOccurred())
+		Expect(err).NotTo(HaveOccurred(), "a MachineSet owned Machine must convert")
 		Expect(capiMachine.Labels).To(HaveKeyWithValue(consts.MAPIMachineMetadataLabelZone, "zone-1"), "child must match a MachineSet selecting on the zone")
 		Expect(capvMachine.GetLabels()).To(HaveKeyWithValue(consts.MAPIMachineMetadataLabelZone, "zone-1"), "infra machine mirrors the machine labels")
 	})
@@ -644,7 +644,7 @@ var _ = Describe("mapi2capi VSphere conversion", func() {
 			Build()
 
 		capiMachineSet, _, _, err := FromVSphereMachineSetAndInfra(machineSet, infra).ToMachineSetAndMachineTemplate()
-		Expect(err).NotTo(HaveOccurred())
+		Expect(err).NotTo(HaveOccurred(), "a MachineSet selecting on the zone must convert")
 		Expect(capiMachineSet.Spec.Selector.MatchLabels).To(HaveKeyWithValue(consts.MAPIMachineMetadataLabelZone, "zone-1"), "selector identity must survive conversion")
 		Expect(capiMachineSet.Status.Selector).To(ContainSubstring(consts.MAPIMachineMetadataLabelZone), "status selector must match the spec selector")
 		Expect(capiMachineSet.Validate()).To(BeEmpty(), "converted MachineSet must satisfy its selector/template contract")
@@ -657,17 +657,17 @@ var _ = Describe("mapi2capi VSphere conversion", func() {
 			Build()
 		machine := vsphereMAPIMachineBase.
 			WithLabels(map[string]string{consts.MAPIMachineMetadataLabelZone: "zone-1"}).
-			WithOwnerReferences([]metav1.OwnerReference{{Kind: "MachineSet", Name: machineSet.Name}}).
+			WithOwnerReferences([]metav1.OwnerReference{{Kind: "MachineSet", APIVersion: mapiv1beta1.GroupVersion.String(), Name: machineSet.Name}}).
 			Build()
 
 		capiMachineSet, _, _, err := FromVSphereMachineSetAndInfra(machineSet, infra).ToMachineSetAndMachineTemplate()
-		Expect(err).NotTo(HaveOccurred())
+		Expect(err).NotTo(HaveOccurred(), "the MachineSet must convert")
 
 		capiMachine, _, _, err := FromVSphereMachineAndInfra(machine, infra).ToMachineAndInfrastructureMachine()
-		Expect(err).NotTo(HaveOccurred())
+		Expect(err).NotTo(HaveOccurred(), "the Machine must convert")
 
 		selector, err := metav1.LabelSelectorAsSelector(&capiMachineSet.Spec.Selector)
-		Expect(err).NotTo(HaveOccurred())
+		Expect(err).NotTo(HaveOccurred(), "the converted selector must remain valid")
 		Expect(selector.Matches(labels.Set(capiMachine.Labels))).To(BeTrue(), "converted Machine must be selected by the converted MachineSet, or it is invisible to the Cluster API MachineSet controller")
 	})
 
@@ -678,7 +678,7 @@ var _ = Describe("mapi2capi VSphere conversion", func() {
 		machineSet.Spec.Template.Spec.Labels = map[string]string{consts.MAPIMachineMetadataLabelZone: "zone-1"}
 
 		_, _, _, err := FromVSphereMachineSetAndInfra(machineSet, infra).ToMachineSetAndMachineTemplate()
-		Expect(err).To(MatchError(ContainSubstring("the zone label does not satisfy the MachineSet selector")))
+		Expect(err).To(MatchError(ContainSubstring("the zone label does not satisfy the MachineSet selector")), "a template zone label that the selector forbids must be rejected")
 	})
 })
 
@@ -688,14 +688,14 @@ var _ = Describe("vSphere IPAM mappings", func() {
 
 		converted, _, errs := convertVSphereNetworkSpecMAPIToCAPI(field.NewPath("spec", "network"), network)
 		if kind == "" {
-			Expect(errs).To(HaveLen(1))
-			Expect(errs[0].Field).To(Equal("spec.network.devices[0].addressesFromPools[0]"))
+			Expect(errs).To(HaveLen(1), "an unresolvable pool reference must be rejected")
+			Expect(errs[0].Field).To(Equal("spec.network.devices[0].addressesFromPools[0]"), "the pool reference field must be reported")
 
 			return
 		}
 
-		Expect(errs).To(BeEmpty())
-		Expect(converted.Devices[0].AddressesFromPools[0].Kind).To(Equal(kind))
+		Expect(errs).To(BeEmpty(), "a resolvable pool reference must not report errors")
+		Expect(converted.Devices[0].AddressesFromPools[0].Kind).To(Equal(kind), "the CAPV pool kind must be mapped from the Machine API resource")
 	},
 		Entry("namespaced pool", "ipam.cluster.x-k8s.io", "inclusterippools", "InClusterIPPool"),
 		Entry("global pool", "ipam.cluster.x-k8s.io", "globalinclusterippools", "GlobalInClusterIPPool"),
@@ -709,12 +709,12 @@ var _ = Describe("vSphere provisioning readiness", func() {
 	DescribeTable("should derive readiness independently of power and early creation success", func(phase *string, powerState string, expected bool) {
 		providerStatus := mapiv1beta1.VSphereMachineProviderStatus{InstanceState: ptr.To(powerState), Conditions: []metav1.Condition{{Type: string(mapiv1beta1.MachineCreation), Status: metav1.ConditionTrue, Reason: mapiv1beta1.MachineCreationSucceededConditionReason}}}
 		raw, err := json.Marshal(providerStatus)
-		Expect(err).NotTo(HaveOccurred())
+		Expect(err).NotTo(HaveOccurred(), "the provider status must encode")
 
 		machine := &mapiv1beta1.Machine{Status: mapiv1beta1.MachineStatus{Phase: phase, ProviderStatus: &runtime.RawExtension{Raw: raw}}}
 		status, errs := convertMAPIMachineStatusToVSphereMachineStatus(machine)
-		Expect(errs).To(BeEmpty())
-		Expect(status.Ready).To(Equal(expected))
+		Expect(errs).To(BeEmpty(), "the Machine status must convert")
+		Expect(status.Ready).To(Equal(expected), "readiness must follow the Machine phase, not the power state")
 	},
 		Entry("running powered-on Machine", ptr.To(mapiv1beta1.PhaseRunning), "poweredOn", true),
 		Entry("provisioned powered-off Machine", ptr.To(mapiv1beta1.PhaseProvisioned), "poweredOff", true),
@@ -748,23 +748,23 @@ var _ = Describe("vSphere status bridge characterization", func() {
 		By("Converting CAPV readiness to the current synthetic Machine API state")
 
 		converted, warnings, err := capi2mapi.FromMachineAndVSphereMachineAndVSphereCluster(machine, infraMachine, infraCluster).ToMachine()
-		Expect(err).NotTo(HaveOccurred())
-		Expect(warnings).To(BeEmpty())
+		Expect(err).NotTo(HaveOccurred(), "the Machine must convert to Machine API")
+		Expect(warnings).To(BeEmpty(), "the Machine conversion must not warn")
 
 		providerStatus, err := VSphereProviderStatusFromRawExtension(converted.Status.ProviderStatus)
-		Expect(err).NotTo(HaveOccurred())
-		Expect(providerStatus.InstanceState).To(HaveValue(Equal(instanceState)))
+		Expect(err).NotTo(HaveOccurred(), "the converted provider status must decode")
+		Expect(providerStatus.InstanceState).To(HaveValue(Equal(instanceState)), "readiness must map to the synthetic instance state")
 
 		By("Converting back without using the shared fuzz comparison")
 
 		_, returnedObject, warnings, err := FromVSphereMachineAndInfra(converted, infra).ToMachineAndInfrastructureMachine()
-		Expect(err).NotTo(HaveOccurred())
-		Expect(warnings).To(BeEmpty())
-		Expect(returnedObject).To(BeAssignableToTypeOf(&vspherev1.VSphereMachine{}))
+		Expect(err).NotTo(HaveOccurred(), "the Machine must convert back to Cluster API")
+		Expect(warnings).To(BeEmpty(), "the reverse conversion must not warn")
+		Expect(returnedObject).To(BeAssignableToTypeOf(&vspherev1.VSphereMachine{}), "the reverse conversion must return a VSphereMachine")
 		// Reverse readiness still recognizes only the synthetic ready state, not power observations.
-		Expect(returnedObject.(*vspherev1.VSphereMachine).Status.Ready).To(Equal(instanceState == "ready"))
-		Expect(machine).To(Equal(originalMachine))
-		Expect(infraMachine).To(Equal(originalInfraMachine))
+		Expect(returnedObject.(*vspherev1.VSphereMachine).Status.Ready).To(Equal(instanceState == "ready"), "readiness must round-trip through the synthetic ready state")
+		Expect(machine).To(Equal(originalMachine), "conversion must not mutate the source Machine")
+		Expect(infraMachine).To(Equal(originalInfraMachine), "conversion must not mutate the source VSphereMachine")
 	},
 		Entry("ready becomes ready and returns true", true, "", "ready"),
 		Entry("not ready becomes empty state and returns false", false, "", ""),
@@ -780,7 +780,7 @@ var _ = Describe("vSphere status bridge characterization", func() {
 			Conditions:    []metav1.Condition{{Type: string(mapiv1beta1.MachineCreation), Status: metav1.ConditionTrue, Reason: mapiv1beta1.MachineCreationSucceededConditionReason}},
 		}
 		raw, err := json.Marshal(status)
-		Expect(err).NotTo(HaveOccurred())
+		Expect(err).NotTo(HaveOccurred(), "the provider status must encode")
 
 		machine := machinebuilder.Machine().
 			WithProviderSpecBuilder(machinebuilder.VSphereProviderSpec()).
@@ -794,32 +794,32 @@ var _ = Describe("vSphere status bridge characterization", func() {
 		By("Deriving provisioning readiness from the Running phase, independently of power")
 
 		coreMachine, infraObject, warnings, err := FromVSphereMachineAndInfra(machine, infra).ToMachineAndInfrastructureMachine()
-		Expect(err).NotTo(HaveOccurred())
-		Expect(warnings).To(BeEmpty())
-		Expect(infraObject).To(BeAssignableToTypeOf(&vspherev1.VSphereMachine{}))
+		Expect(err).NotTo(HaveOccurred(), "the Machine must convert to Cluster API")
+		Expect(warnings).To(BeEmpty(), "the Machine conversion must not warn")
+		Expect(infraObject).To(BeAssignableToTypeOf(&vspherev1.VSphereMachine{}), "the conversion must return a VSphereMachine")
 
 		infraMachine := infraObject.(*vspherev1.VSphereMachine)
 
-		Expect(coreMachine.Annotations).To(HaveKeyWithValue(consts.MAPIMachineMetadataAnnotationInstanceState, expectedState))
-		Expect(infraMachine.Annotations).To(HaveKeyWithValue(consts.MAPIMachineMetadataAnnotationInstanceState, expectedState))
-		Expect(infraMachine.Status.Ready).To(BeTrue())
-		Expect(infraMachine.Status.Addresses).NotTo(BeEmpty())
+		Expect(coreMachine.Annotations).To(HaveKeyWithValue(consts.MAPIMachineMetadataAnnotationInstanceState, expectedState), "the Machine must record the observed instance state")
+		Expect(infraMachine.Annotations).To(HaveKeyWithValue(consts.MAPIMachineMetadataAnnotationInstanceState, expectedState), "the VSphereMachine must record the observed instance state")
+		Expect(infraMachine.Status.Ready).To(BeTrue(), "a Running Machine must be ready regardless of power state")
+		Expect(infraMachine.Status.Addresses).NotTo(BeEmpty(), "the VSphereMachine must carry the Machine addresses")
 
 		By("Preserving both the power observation and creation-success condition")
 
 		returned, warnings, err := capi2mapi.FromMachineAndVSphereMachineAndVSphereCluster(coreMachine, infraMachine, infraCluster).ToMachine()
-		Expect(err).NotTo(HaveOccurred())
-		Expect(warnings).To(BeEmpty())
+		Expect(err).NotTo(HaveOccurred(), "the Machine must convert back to Machine API")
+		Expect(warnings).To(BeEmpty(), "the reverse conversion must not warn")
 
 		returnedStatus, err := VSphereProviderStatusFromRawExtension(returned.Status.ProviderStatus)
-		Expect(err).NotTo(HaveOccurred())
-		Expect(returnedStatus.InstanceState).To(HaveValue(Equal(expectedState)))
-		Expect(returned.Annotations).To(HaveKeyWithValue(consts.MAPIMachineMetadataAnnotationInstanceState, expectedState))
+		Expect(err).NotTo(HaveOccurred(), "the returned provider status must decode")
+		Expect(returnedStatus.InstanceState).To(HaveValue(Equal(expectedState)), "the power observation must survive the round trip")
+		Expect(returned.Annotations).To(HaveKeyWithValue(consts.MAPIMachineMetadataAnnotationInstanceState, expectedState), "the instance state annotation must survive the round trip")
 		Expect(returnedStatus.Conditions).To(ContainElement(SatisfyAll(
 			HaveField("Type", Equal(string(mapiv1beta1.MachineCreation))),
 			HaveField("Status", Equal(metav1.ConditionTrue)),
-		)))
-		Expect(machine).To(Equal(original))
+		)), "the creation success condition must survive the round trip")
+		Expect(machine).To(Equal(original), "conversion must not mutate the source Machine")
 	},
 		Entry("powered-on Machine without annotation", "poweredOn", "", "poweredOn"),
 		Entry("powered-off Machine without annotation", "poweredOff", "", "poweredOff"),
