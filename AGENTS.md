@@ -8,10 +8,11 @@ Instructions for AI Agents when working with the cluster-capi-operator project.
 ```bash
 # Build and test
 make build          # Build all binaries
-make test           # Run all tests
+make test           # Run verification and unit tests
 make unit           # Run unit tests with coverage
 make lint           # Run linting
 make fmt            # Format code
+```
 
 ## Project Overview
 
@@ -19,23 +20,33 @@ The Cluster CAPI Operator manages the installation and lifecycle of Cluster API 
 
 ### Architecture
 
-The operator consists of three main binaries:
+The operator consists of the following binaries:
 
-1. **capi-operator** (`cmd/capi-operator/`) - Manages installation of Cluster API components and providers
-2. **capi-controllers** (`cmd/capi-controllers/`) - Main controllers managing CAPI component lifecycle, cluster resources, and synchronization
-3. **machine-api-migration** (`cmd/machine-api-migration/`) - Handles migration between Machine API and Cluster API resources
+1. **capi-operator** (`cmd/capi-operator/`) - Manages the capi-installer Deployment, reports ClusterOperator status, and assesses upgrade compatibility
+2. **capi-installer** (`cmd/capi-installer/`) - Creates and tracks ClusterAPI revisions and installs Cluster API components and providers
+3. **capi-controllers** (`cmd/capi-controllers/`) - Main controllers managing CAPI cluster resources and secret synchronization
+4. **machine-api-migration** (`cmd/machine-api-migration/`) - Handles migration between Machine API and Cluster API resources
+5. **crd-compatibility-checker** (`cmd/crd-compatibility-checker/`) - Reconciles CompatibilityRequirements and validates CRD compatibility
+6. **crd-compatibility-checker-operator** (`cmd/crd-compatibility-checker-operator/`) - Manages the CRD Compatibility Checker deployment based on cluster topology
+7. **upgradeable-payload-images-extractor** (`cmd/upgradeable-payload-images-extractor/`) - Extracts provider images from the target release payload for the upgradeable assessment
+8. **upgradeable-compatibility-requirements** (`cmd/upgradeable-compatibility-requirements/`) - Converges CompatibilityRequirements on the CRDs in the target provider images for the upgradeable assessment
 
 The repository also includes:
 
-4. **manifests-gen** (`manifests-gen/`) - Standalone tool that transforms upstream Cluster API provider manifests into OpenShift-compatible format, applying OpenShift-specific annotations, replacing cert-manager with service-ca, and generating provider ConfigMaps with compressed components
+- **manifests-gen** (`manifests-gen/`) - Standalone tool that transforms upstream Cluster API provider manifests into OpenShift-compatible format, applying OpenShift-specific annotations, replacing cert-manager with service-ca, and generating provider ConfigMaps with compressed components
 
 ### Key Controllers
 
 #### capi-operator Controllers
-- **CAPI Installer Controller** (`pkg/controllers/capiinstaller/`) - Handles installation of CAPI components and providers
+- **ClusterOperator Controller** (`pkg/controllers/clusteroperator/`) - Manages the operator's status in the cluster
+- **Installer Deployment Controller** (`pkg/controllers/installerdeployment/`) - Reconciles the capi-installer Deployment
+- **Upgradeable Controller** (`pkg/controllers/upgradeable/`) - Assesses compatibility with the next minor release and owns the `Upgradeable` condition
+
+#### capi-installer Controllers
+- **Revision Controller** (`pkg/controllers/revision/`) - Creates and tracks revisions of the ClusterAPI singleton
+- **Installer Controller** (`pkg/controllers/installer/`) - Applies ClusterAPI revisions using boxcutter to install CAPI components and providers
 
 #### capi-controllers Controllers
-- **ClusterOperator Controller** (`pkg/controllers/clusteroperator/`) - Manages the operator's status in the cluster
 - **Core Cluster Controller** (`pkg/controllers/corecluster/`) - Manages CAPI Cluster resources representing the OpenShift cluster
 - **Infra Cluster Controller** (`pkg/controllers/infracluster/`) - Manages infrastructure-specific cluster resources (AWS, Azure, GCP, etc.)
 - **Secret Sync Controller** (`pkg/controllers/secretsync/`) - Synchronizes secrets between MAPI and CAPI namespaces
