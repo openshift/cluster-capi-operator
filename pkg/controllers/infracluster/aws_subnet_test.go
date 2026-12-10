@@ -34,20 +34,20 @@ type fakeEC2Client struct {
 
 func (f *fakeEC2Client) DescribeSubnets(_ context.Context, filters []awsEC2Filter) ([]awsSubnetInfo, error) {
 	var matches []awsSubnetInfo
+
 	for _, subnet := range f.subnets {
 		if subnetMatchesFilters(subnet, filters) {
 			matches = append(matches, subnet)
 		}
 	}
+
 	return matches, nil
 }
 
-func (f *fakeEC2Client) DescribeRouteTables(_ context.Context, vpcID string) ([]awsRouteTable, error) {
-	var matches []awsRouteTable
-	for _, table := range f.routeTables {
-		_ = vpcID
-		matches = append(matches, table)
-	}
+func (f *fakeEC2Client) DescribeRouteTables(_ context.Context, _ string) ([]awsRouteTable, error) {
+	matches := make([]awsRouteTable, 0, len(f.routeTables))
+	matches = append(matches, f.routeTables...)
+
 	return matches, nil
 }
 
@@ -68,6 +68,7 @@ func subnetMatchesFilters(subnet awsSubnetInfo, filters []awsEC2Filter) bool {
 			}
 		case strings.HasPrefix(filter.Name, "tag:"):
 			tagKey := strings.TrimPrefix(filter.Name, "tag:")
+
 			tagValue, ok := subnet.Tags[tagKey]
 			if !ok || !containsString(filter.Values, tagValue) {
 				return false
@@ -76,6 +77,7 @@ func subnetMatchesFilters(subnet awsSubnetInfo, filters []awsEC2Filter) bool {
 			// Unknown filters are ignored by the fake unless they clearly cannot match.
 		}
 	}
+
 	return true
 }
 
@@ -85,6 +87,7 @@ func containsString(values []string, want string) bool {
 			return true
 		}
 	}
+
 	return false
 }
 
@@ -96,9 +99,9 @@ var _ = Describe("public subnet merge and verification helpers", func() {
 
 			result := mergeVerifiedPublicSubnetsIntoAWSCluster(awsCluster, publicSubnetIDs)
 
-			Expect(result.Changed).To(Equal(expectChanged))
-			Expect(result.Conflicts).To(Equal(expectConflicts))
-			Expect(awsCluster.Spec.NetworkSpec.Subnets).To(Equal(expected))
+			Expect(result.Changed).To(Equal(expectChanged), "merge Changed flag should match expectation")
+			Expect(result.Conflicts).To(Equal(expectConflicts), "merge Conflicts should match expectation")
+			Expect(awsCluster.Spec.NetworkSpec.Subnets).To(Equal(expected), "AWSCluster subnets after merge should match expectation")
 		},
 		Entry("adds missing public subnets",
 			awsv1.Subnets{},
@@ -132,7 +135,7 @@ var _ = Describe("public subnet merge and verification helpers", func() {
 
 	DescribeTable("isSubnetPublicByRouteTables",
 		func(tables []awsRouteTable, subnetID string, expected bool) {
-			Expect(isSubnetPublicByRouteTables(tables, subnetID)).To(Equal(expected))
+			Expect(isSubnetPublicByRouteTables(tables, subnetID)).To(Equal(expected), "public route-table check should match expectation")
 		},
 		Entry("explicit association with active default IGW route",
 			[]awsRouteTable{{
@@ -181,13 +184,15 @@ var _ = Describe("public subnet merge and verification helpers", func() {
 		),
 	)
 
-	It("should build selectors from Machine API provider specs with IDs or filters", func() {
+	It("should build an ID selector from a Machine API provider spec with publicIP", func() {
 		idSelector := selectorFromMAPIProviderSpec(&mapiv1beta1.AWSMachineProviderConfig{
 			PublicIP: ptr.To(true),
 			Subnet:   mapiv1beta1.AWSResourceReference{ID: ptr.To("subnet-mapi")},
 		})
-		Expect(idSelector).To(Equal(&awsSubnetSelector{ID: "subnet-mapi"}))
+		Expect(idSelector).To(Equal(&awsSubnetSelector{ID: "subnet-mapi"}), "expected subnet ID selector for publicIP Machine API providerSpec")
+	})
 
+	It("should build a filter selector from a Machine API provider spec with publicIP", func() {
 		filterSelector := selectorFromMAPIProviderSpec(&mapiv1beta1.AWSMachineProviderConfig{
 			PublicIP: ptr.To(true),
 			Placement: mapiv1beta1.Placement{
@@ -200,12 +205,14 @@ var _ = Describe("public subnet merge and verification helpers", func() {
 		Expect(filterSelector).To(Equal(&awsSubnetSelector{
 			AvailabilityZone: "us-east-1a",
 			Filters:          []awsEC2Filter{{Name: "tag:Name", Values: []string{"cluster-subnet-public-us-east-1a"}}},
-		}))
+		}), "expected filter selector for publicIP Machine API providerSpec")
+	})
 
+	It("should return nil when Machine API providerSpec has publicIP false", func() {
 		Expect(selectorFromMAPIProviderSpec(&mapiv1beta1.AWSMachineProviderConfig{
 			PublicIP: ptr.To(false),
 			Subnet:   mapiv1beta1.AWSResourceReference{ID: ptr.To("subnet-private")},
-		})).To(BeNil())
+		})).To(BeNil(), "expected nil selector when publicIP is false")
 	})
 
 	It("should distinguish selectors whose filter values differ only by separators", func() {
@@ -215,7 +222,7 @@ var _ = Describe("public subnet merge and verification helpers", func() {
 		keyB := subnetSelectorKey(awsSubnetSelector{
 			Filters: []awsEC2Filter{{Name: "tag:Name", Values: []string{"blue", "green"}}},
 		})
-		Expect(keyA).NotTo(Equal(keyB))
+		Expect(keyA).NotTo(Equal(keyB), "filter value separators must not collide in selector keys")
 	})
 
 	It("should resolve filter-only selectors within the trusted VPC", func() {
@@ -237,10 +244,10 @@ var _ = Describe("public subnet merge and verification helpers", func() {
 			AvailabilityZone: "us-east-1a",
 			Filters:          []awsEC2Filter{{Name: "tag:Name", Values: []string{"cluster-subnet-public"}}},
 		})
-		Expect(err).NotTo(HaveOccurred())
-		Expect(candidates).To(HaveLen(1))
-		Expect(candidates[0].ID).To(Equal("subnet-trusted-public"))
-		Expect(candidates[0].VPCID).To(Equal("vpc-trusted"))
+		Expect(err).NotTo(HaveOccurred(), "failed to resolve filter-only subnet selector in trusted VPC")
+		Expect(candidates).To(HaveLen(1), "expected exactly one subnet in the trusted VPC")
+		Expect(candidates[0].ID).To(Equal("subnet-trusted-public"), "resolved subnet ID should be the trusted VPC match")
+		Expect(candidates[0].VPCID).To(Equal("vpc-trusted"), "resolved subnet should stay in the trusted VPC")
 	})
 
 	It("should keep multiple filter matches that CAPA can later filter by failure domain", func() {
@@ -261,10 +268,10 @@ var _ = Describe("public subnet merge and verification helpers", func() {
 		candidates, err := resolveSubnetSelectorCandidates(context.Background(), ec2Client, "vpc-trusted", awsSubnetSelector{
 			Filters: []awsEC2Filter{{Name: "tag:Name", Values: []string{"cluster-subnet-public"}}},
 		})
-		Expect(err).NotTo(HaveOccurred())
+		Expect(err).NotTo(HaveOccurred(), "failed to resolve multi-AZ filter selector")
 		Expect(candidates).To(ConsistOf(
 			HaveField("ID", Equal("subnet-public-a")),
 			HaveField("ID", Equal("subnet-public-b")),
-		))
+		), "filter-only selectors may match multiple AZs")
 	})
 })

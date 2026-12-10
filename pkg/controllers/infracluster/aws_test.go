@@ -20,6 +20,8 @@ import (
 
 	. "github.com/onsi/ginkgo/v2"
 	. "github.com/onsi/gomega"
+	corev1 "k8s.io/api/core/v1"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/utils/ptr"
 	awsv1 "sigs.k8s.io/cluster-api-provider-aws/v2/api/v1beta2"
 	clusterv1 "sigs.k8s.io/cluster-api/api/core/v1beta2"
@@ -36,8 +38,6 @@ import (
 	mapiv1resourcebuilder "github.com/openshift/cluster-api-actuator-pkg/testutils/resourcebuilder/machine/v1"
 	mapiv1beta1resourcebuilder "github.com/openshift/cluster-api-actuator-pkg/testutils/resourcebuilder/machine/v1beta1"
 	"github.com/openshift/cluster-capi-operator/pkg/controllers"
-	corev1 "k8s.io/api/core/v1"
-	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 )
 
 var _ = Describe("AWSCluster public subnet sync", func() {
@@ -64,15 +64,15 @@ var _ = Describe("AWSCluster public subnet sync", func() {
 	BeforeEach(func() {
 		ocpInfraAWS := configv1resourcebuilder.Infrastructure().AsAWS(ocpInfraName, awsTestRegion).Build()
 
-		Expect(cl.Create(ctx, configv1resourcebuilder.ClusterOperator().WithName(controllers.ClusterOperatorName).Build())).To(Succeed())
+		Expect(cl.Create(ctx, configv1resourcebuilder.ClusterOperator().WithName(controllers.ClusterOperatorName).Build())).To(Succeed(), "failed to create ClusterOperator")
 
 		mapiNamespace = corev1resourcebuilder.Namespace().
 			WithGenerateName("openshift-machine-api-").Build()
-		Expect(cl.Create(ctx, mapiNamespace)).To(Succeed())
+		Expect(cl.Create(ctx, mapiNamespace)).To(Succeed(), "failed to create Machine API namespace")
 
 		capiNamespace = corev1resourcebuilder.Namespace().
 			WithGenerateName("openshift-cluster-api-").Build()
-		Expect(cl.Create(ctx, capiNamespace)).To(Succeed())
+		Expect(cl.Create(ctx, capiNamespace)).To(Succeed(), "failed to create Cluster API namespace")
 
 		awsCluster = &awsv1.AWSCluster{
 			ObjectMeta: metav1.ObjectMeta{
@@ -83,7 +83,7 @@ var _ = Describe("AWSCluster public subnet sync", func() {
 				},
 			},
 		}
-		Expect(cl.Create(ctx, awsCluster)).To(Succeed())
+		Expect(cl.Create(ctx, awsCluster)).To(Succeed(), "failed to create AWSCluster")
 		mustPatchAWSInfraClusterReadiness(awsCluster.DeepCopy(), true)
 
 		// Ensure CPMS exists so reconciles that recreate AWSCluster can succeed if needed.
@@ -98,7 +98,7 @@ var _ = Describe("AWSCluster public subnet sync", func() {
 			WithName("cluster").
 			WithMachineTemplateBuilder(machineTemplateBuilder).
 			Build()
-		Expect(cl.Create(ctx, cpms)).To(Succeed())
+		Expect(cl.Create(ctx, cpms)).To(Succeed(), "failed to create ControlPlaneMachineSet")
 
 		fakeEC2 = &fakeEC2Client{
 			subnets: []awsSubnetInfo{
@@ -168,7 +168,7 @@ var _ = Describe("AWSCluster public subnet sync", func() {
 						WithLoadBalancers(nil),
 				).
 				Build()
-			Expect(cl.Create(ctx, machineSet)).To(Succeed())
+			Expect(cl.Create(ctx, machineSet)).To(Succeed(), "failed to create publicIP MachineSet with subnet ID")
 		})
 
 		It("should add the verified public subnet to AWSCluster", func() {
@@ -178,7 +178,7 @@ var _ = Describe("AWSCluster public subnet sync", func() {
 					HaveField("ID", Equal(publicSubnetID)),
 					HaveField("IsPublic", BeTrue()),
 				)),
-			))
+			), "AWSCluster should list the verified public subnet ID with isPublic=true")
 		})
 	})
 
@@ -201,7 +201,7 @@ var _ = Describe("AWSCluster public subnet sync", func() {
 						WithLoadBalancers(nil),
 				).
 				Build()
-			Expect(cl.Create(ctx, machineSet)).To(Succeed())
+			Expect(cl.Create(ctx, machineSet)).To(Succeed(), "failed to create publicIP MachineSet with subnet filters")
 		})
 
 		It("should resolve the filter to the subnet ID and add it to AWSCluster", func() {
@@ -211,7 +211,7 @@ var _ = Describe("AWSCluster public subnet sync", func() {
 					HaveField("ID", Equal(publicSubnetFilterID)),
 					HaveField("IsPublic", BeTrue()),
 				)),
-			))
+			), "AWSCluster should list the filter-resolved public subnet with isPublic=true")
 		})
 	})
 
@@ -223,7 +223,7 @@ var _ = Describe("AWSCluster public subnet sync", func() {
 				WithPublicIP(true).
 				WithSubnet(&awsv1.AWSResourceReference{ID: ptr.To(publicSubnetID)}).
 				Build()
-			Expect(cl.Create(ctx, template)).To(Succeed())
+			Expect(cl.Create(ctx, template)).To(Succeed(), "failed to create publicIP AWSMachineTemplate")
 		})
 
 		It("should add the verified public subnet to AWSCluster", func() {
@@ -233,7 +233,7 @@ var _ = Describe("AWSCluster public subnet sync", func() {
 					HaveField("ID", Equal(publicSubnetID)),
 					HaveField("IsPublic", BeTrue()),
 				)),
-			))
+			), "AWSCluster should list the verified public subnet from AWSMachineTemplate")
 		})
 	})
 
@@ -243,7 +243,7 @@ var _ = Describe("AWSCluster public subnet sync", func() {
 				awsCluster.Spec.NetworkSpec.Subnets = awsv1.Subnets{
 					{ID: publicSubnetID, IsPublic: false},
 				}
-			})).Should(Succeed())
+			})).Should(Succeed(), "failed to seed AWSCluster with private subnet entry")
 
 			machineSet := mapiv1beta1resourcebuilder.MachineSet().
 				AsWorker().
@@ -256,18 +256,18 @@ var _ = Describe("AWSCluster public subnet sync", func() {
 						WithLoadBalancers(nil),
 				).
 				Build()
-			Expect(cl.Create(ctx, machineSet)).To(Succeed())
+			Expect(cl.Create(ctx, machineSet)).To(Succeed(), "failed to create publicIP MachineSet for conflict case")
 		})
 
 		It("should leave the existing private entry unchanged after conflict processing", func() {
 			Eventually(func(g Gomega) {
 				events := &corev1.EventList{}
-				g.Expect(cl.List(ctx, events, client.InNamespace(capiNamespace.Name))).To(Succeed())
+				g.Expect(cl.List(ctx, events, client.InNamespace(capiNamespace.Name))).To(Succeed(), "failed to list AWSCluster namespace events")
 				g.Expect(events.Items).To(ContainElement(SatisfyAll(
 					HaveField("InvolvedObject.Name", Equal(awsCluster.Name)),
 					HaveField("Reason", Equal(eventReasonAWSClusterSubnetConflict)),
-				)))
-			}).Should(Succeed())
+				)), "expected AWSClusterSubnetConflict warning event")
+			}).Should(Succeed(), "conflict event was not emitted for private subnet entry")
 
 			Consistently(komega.Object(awsCluster)).Should(HaveField(
 				"Spec.NetworkSpec.Subnets",
@@ -275,7 +275,7 @@ var _ = Describe("AWSCluster public subnet sync", func() {
 					HaveField("ID", Equal(publicSubnetID)),
 					HaveField("IsPublic", BeFalse()),
 				)),
-			))
+			), "private AWSCluster subnet entry must not be flipped to public")
 		})
 	})
 })
