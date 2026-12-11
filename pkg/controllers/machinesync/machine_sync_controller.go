@@ -36,6 +36,7 @@ import (
 	"github.com/openshift/cluster-capi-operator/pkg/util"
 
 	corev1 "k8s.io/api/core/v1"
+	"k8s.io/apimachinery/pkg/api/equality"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/runtime"
@@ -46,6 +47,7 @@ import (
 	"k8s.io/utils/ptr"
 	awsv1 "sigs.k8s.io/cluster-api-provider-aws/v2/api/v1beta2"
 	openstackv1 "sigs.k8s.io/cluster-api-provider-openstack/api/v1beta1"
+	vspherev1 "sigs.k8s.io/cluster-api-provider-vsphere/api/govmomi/v1beta1"
 	clusterv1 "sigs.k8s.io/cluster-api/api/core/v1beta2"
 	"sigs.k8s.io/cluster-api/util/annotations"
 	"sigs.k8s.io/cluster-api/util/labels/format"
@@ -99,6 +101,9 @@ var (
 
 	// errAssertingCAPIBMPowerVSMachine is returned when we encounter an issue asserting a client.Object into an IBMPowerVSMachine.
 	errAssertingCAPIIBMPowerVSMachine = errors.New("error asserting the Cluster API IBMPowerVSMachine object")
+
+	// errAssertingCAPIVSphereMachine is returned when we encounter an issue asserting a client.Object into a VSphereMachine.
+	errAssertingCAPIVSphereMachine = errors.New("error asserting the Cluster API VSphereMachine object")
 
 	// errCAPIMachineNotFound is returned when the AuthoritativeAPI is set to CAPI on the MAPI machine,
 	// but we can't find the CAPI machine.
@@ -619,6 +624,8 @@ func (r *MachineSyncReconciler) convertMAPIToCAPIMachine(mapiMachine *mapiv1beta
 		return mapi2capi.FromOpenStackMachineAndInfra(mapiMachine, r.Infra).ToMachineAndInfrastructureMachine() //nolint:wrapcheck
 	case configv1.PowerVSPlatformType:
 		return mapi2capi.FromPowerVSMachineAndInfra(mapiMachine, r.Infra).ToMachineAndInfrastructureMachine() //nolint:wrapcheck
+	case configv1.VSpherePlatformType:
+		return mapi2capi.FromVSphereMachineAndInfra(mapiMachine, r.Infra).ToMachineAndInfrastructureMachine() //nolint:wrapcheck
 	default:
 		return nil, nil, nil, fmt.Errorf("%w: %s", errPlatformNotSupported, r.Platform)
 	}
@@ -650,6 +657,18 @@ func (r *MachineSyncReconciler) convertCAPIToMAPIMachine(capiMachine *clusterv1.
 		}
 
 		return capi2mapi.FromMachineAndOpenStackMachineAndOpenStackCluster(capiMachine, openStackMachine, openStackCluster).ToMachine() //nolint:wrapcheck
+	case configv1.VSpherePlatformType:
+		vsphereMachine, ok := infraMachine.(*vspherev1.VSphereMachine)
+		if !ok {
+			return nil, nil, fmt.Errorf("%w, expected VSphereMachine, got %T", errUnexpectedInfraMachineType, infraMachine)
+		}
+
+		vsphereCluster, ok := infraCluster.(*vspherev1.VSphereCluster)
+		if !ok {
+			return nil, nil, fmt.Errorf("%w, expected VSphereCluster, got %T", errUnexpectedInfraClusterType, infraCluster)
+		}
+
+		return capi2mapi.FromMachineAndVSphereMachineAndVSphereCluster(capiMachine, vsphereMachine, vsphereCluster).ToMachine() //nolint:wrapcheck
 	default:
 		return nil, nil, fmt.Errorf("%w: %s", errPlatformNotSupported, r.Platform)
 	}
@@ -1100,6 +1119,11 @@ func (r *MachineSyncReconciler) reconcileMAPItoCAPIMachineDeletion(ctx context.C
 
 		for _, finalizer := range finalizers {
 			if strings.HasSuffix(finalizer, capiInfraCommonFinalizerSuffix) {
+				// TODO(OCPBUGS-153275): Drop this warning once the CAPV #4356 cleanup fix ships in OpenShift.
+				if r.Platform == configv1.VSpherePlatformType {
+					logger.Info("Warning: removing a vSphere infrastructure machine finalizer may leave VSphereVM cleanup incomplete; see OCPBUGS-153275 and CAPV #4356", "finalizer", finalizer)
+				}
+
 				logger.Info("Removing Cluster API infra machine specific finalizer")
 
 				if changed, err := util.RemoveFinalizer(ctx, r.Client, infraMachine, finalizer); err != nil {
@@ -1418,8 +1442,9 @@ func (r *MachineSyncReconciler) ensureMAPIMachine(ctx context.Context, existingM
 func (r *MachineSyncReconciler) ensureMAPIMachineStatusUpdated(ctx context.Context, existingMAPIMachine *mapiv1beta1.Machine, convertedMAPIMachine *mapiv1beta1.Machine, mapiMachinesDiff util.DiffResult, specUpdated bool) (bool, error) {
 	logger := logf.FromContext(ctx)
 
-	// If there are no status changes and the spec has not been updated, return early.
-	if !mapiMachinesDiff.HasStatusChanges() && !specUpdated {
+	// The main diff excludes provider status, but vSphere observations must still reach the merge.
+	providerStatusChanged := r.Platform == configv1.VSpherePlatformType && !equality.Semantic.DeepEqual(existingMAPIMachine.Status.ProviderStatus, convertedMAPIMachine.Status.ProviderStatus)
+	if !mapiMachinesDiff.HasStatusChanges() && !specUpdated && !providerStatusChanged {
 		return false, nil
 	}
 
@@ -1515,10 +1540,12 @@ func setChangedMAPIMachineStatusFields(existingMAPIMachine, convertedMAPIMachine
 	convertedMAPIMachine.Status.AuthoritativeAPI = existingMAPIMachine.Status.AuthoritativeAPI
 	convertedMAPIMachine.Status.SynchronizedGeneration = existingMAPIMachine.Status.SynchronizedGeneration
 	convertedMAPIMachine.Status.LastOperation = existingMAPIMachine.Status.LastOperation
-	// ProviderStatus is handled separately by setChangedMAPIMachineProviderStatusFields
+	// ProviderStatus is handled separately by setChangedMAPIMachineProviderStatusFields.
+	providerStatus := existingMAPIMachine.Status.ProviderStatus
 
 	// Finally overwrite the entire existingMAPIMachine status with the convertedMAPIMachine status.
 	existingMAPIMachine.Status = convertedMAPIMachine.Status
+	existingMAPIMachine.Status.ProviderStatus = providerStatus
 }
 
 // applySynchronizedConditionWithPatch updates the synchronized condition

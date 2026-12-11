@@ -43,6 +43,13 @@ func ProviderSpecFromRawExtension(platform configv1.PlatformType, rawExtension *
 		}
 
 		return providerConfig, nil
+	case configv1.VSpherePlatformType:
+		providerConfig, err := vSphereProviderSpecFromRawExtension(rawExtension)
+		if err != nil {
+			return nil, fmt.Errorf("unable to parse vSphere providerSpec: %w", err)
+		}
+
+		return providerConfig, nil
 	default:
 		return nil, fmt.Errorf("%w: %s", errUnsupportedPlatform, platform)
 	}
@@ -96,7 +103,7 @@ func convertMAPIAnnotationsToCAPI(mapiAnnotations map[string]string) map[string]
 	}
 
 	// These annotations should not be converted to Cluster API annotations as they are handled explicitly in the conversion logic.
-	mapiMetadataAnnotationsToSkip := sets.New(consts.MAPIMachineMetadataAnnotationInstanceState)
+	mapiMetadataAnnotationsToSkip := sets.New(consts.MAPIMachineMetadataAnnotationInstanceState, consts.VSphereFailureDomainAnnotation)
 
 	capiAnnotations := make(map[string]string)
 
