@@ -53,12 +53,12 @@ type openstackMachineSetAndInfra struct {
 	*openstackMachineAndInfra
 }
 
-// FromOpenStackMachineAndInfra wraps a Machine API Machine for OpenStack and the OCP Infrastructure object into a mapi2capi OpenstackProviderSpec.
+// FromOpenStackMachineAndInfra wraps a Machine API Machine for OpenStack and the OCP Infrastructure object into a mapi2capi Machine.
 func FromOpenStackMachineAndInfra(m *mapiv1beta1.Machine, i *configv1.Infrastructure) Machine {
 	return &openstackMachineAndInfra{machine: m, infrastructure: i}
 }
 
-// FromOpenStackMachineSetAndInfra wraps a Machine API MachineSet for OpenStack and the OCP Infrastructure object into a mapi2capi OpenstackProviderSpec.
+// FromOpenStackMachineSetAndInfra wraps a Machine API MachineSet for OpenStack and the OCP Infrastructure object into a mapi2capi MachineSet.
 func FromOpenStackMachineSetAndInfra(m *mapiv1beta1.MachineSet, i *configv1.Infrastructure) MachineSet {
 	return &openstackMachineSetAndInfra{
 		machineSet:     m,
@@ -237,7 +237,7 @@ func (m *openstackMachineAndInfra) toOpenStackMachine(providerSpec mapiv1alpha1.
 		// FloatingIPPoolRef. Not used in OpenShift.
 		IdentityRef: convertMAPOCloudNameSecretToCAPO(providerSpec.CloudName, providerSpec.CloudsSecret),
 		Image:       convertMAPOImageToCAPO(providerSpec.Image),
-		// ProviderID. This is populated when this is called in higher level funcs (ToMachine(), ToMachineSet())
+		// ProviderID. Not populated by this conversion.
 		Ports:      ports,
 		RootVolume: rootVolume,
 		// SchedulerHintAdditionalProperties. Not used in OpenShift.
@@ -262,7 +262,7 @@ func (m *openstackMachineAndInfra) toOpenStackMachine(providerSpec mapiv1alpha1.
 	}, warnings, errors
 }
 
-// openstackProviderSpecFromRawExtension unmarshals a raw extension into an OpenStackMachineProviderSpec type.
+// openstackProviderSpecFromRawExtension unmarshals a raw extension into an OpenstackProviderSpec type.
 func openstackProviderSpecFromRawExtension(rawExtension *runtime.RawExtension) (mapiv1alpha1.OpenstackProviderSpec, error) {
 	if rawExtension == nil {
 		return mapiv1alpha1.OpenstackProviderSpec{}, nil

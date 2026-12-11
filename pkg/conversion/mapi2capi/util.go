@@ -33,7 +33,7 @@ import (
 
 var errUnsupportedPlatform = errors.New("unsupported platform")
 
-// ProviderSpecFromRawExtension converts a Machine API providerSpec to a Cluster API providerSpec.
+// ProviderSpecFromRawExtension unmarshals a Machine API providerSpec raw extension into the platform's Machine API provider config type. Only AWS is supported.
 func ProviderSpecFromRawExtension(platform configv1.PlatformType, rawExtension *runtime.RawExtension) (any, error) {
 	switch platform {
 	case configv1.AWSPlatformType:

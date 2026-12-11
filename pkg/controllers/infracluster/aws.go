@@ -39,7 +39,7 @@ import (
 var (
 	// ErrNoControlPlaneLoadBalancerConfigured indicates there is no control plane load balancer configuration present.
 	ErrNoControlPlaneLoadBalancerConfigured = errors.New("no control plane load balancer configured")
-	// ErrNilProviderSpec indicates a nil provider spec raw extension.
+	// ErrNilProviderSpec indicates a nil AWS machine provider spec.
 	ErrNilProviderSpec = errors.New("provider spec is nil")
 	// ErrInvalidNumberOfControlPlaneLoadBalancers indicates an invalid number of control plane load balancers has been configured.
 	ErrInvalidNumberOfControlPlaneLoadBalancers = errors.New("invalid number of control plane load balancers")

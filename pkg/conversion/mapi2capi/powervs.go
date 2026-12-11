@@ -46,19 +46,19 @@ type powerVSMachineAndInfra struct {
 	infrastructure *configv1.Infrastructure
 }
 
-// powerVSMachineSetAndInfra stores the details of a Machine API PowerVSMachine and Infra.
+// powerVSMachineSetAndInfra stores the details of a Machine API MachineSet for PowerVS and Infra.
 type powerVSMachineSetAndInfra struct {
 	machineSet     *mapiv1beta1.MachineSet
 	infrastructure *configv1.Infrastructure
 	*powerVSMachineAndInfra
 }
 
-// FromPowerVSMachineAndInfra wraps a Machine API Machine for PowerVS and the OCP Infrastructure object into a mapi2capi PowerVSProviderSpec.
+// FromPowerVSMachineAndInfra wraps a Machine API Machine for PowerVS and the OCP Infrastructure object into a mapi2capi Machine.
 func FromPowerVSMachineAndInfra(m *mapiv1beta1.Machine, i *configv1.Infrastructure) Machine {
 	return &powerVSMachineAndInfra{machine: m, infrastructure: i}
 }
 
-// FromPowerVSMachineSetAndInfra wraps a Machine API MachineSet for Power VS and the OCP Infrastructure object into a mapi2capi PowerVSProviderSpec.
+// FromPowerVSMachineSetAndInfra wraps a Machine API MachineSet for Power VS and the OCP Infrastructure object into a mapi2capi MachineSet.
 func FromPowerVSMachineSetAndInfra(m *mapiv1beta1.MachineSet, i *configv1.Infrastructure) MachineSet {
 	return &powerVSMachineSetAndInfra{
 		machineSet:     m,
@@ -164,7 +164,7 @@ func (m *powerVSMachineSetAndInfra) ToMachineSetAndMachineTemplate() (*clusterv1
 	powerVSMachineSet.Spec.Template.Labels = util.MergeMaps(powerVSMachineSet.Spec.Template.Labels, capiMachine.Labels)
 	powerVSMachineSet.Spec.Template.Annotations = util.MergeMaps(powerVSMachineSet.Spec.Template.Annotations, capiMachine.Annotations)
 
-	// Override the reference so that it matches the AWSMachineTemplate.
+	// Override the reference so that it matches the IBMPowerVSMachineTemplate.
 	powerVSMachineSet.Spec.Template.Spec.InfrastructureRef.Kind = ibmPowerVSTemplateKind
 	powerVSMachineSet.Spec.Template.Spec.InfrastructureRef.Name = powerVSMachineTemplate.Name
 
@@ -183,7 +183,7 @@ func (m *powerVSMachineSetAndInfra) ToMachineSetAndMachineTemplate() (*clusterv1
 	return powerVSMachineSet, powerVSMachineTemplate, warnings, nil
 }
 
-// powerVSProviderSpecFromRawExtension unmarshalls a raw extension into an PowerVSMachineProviderSpec type.
+// powerVSProviderSpecFromRawExtension unmarshalls a raw extension into a PowerVSMachineProviderConfig type.
 func powerVSProviderSpecFromRawExtension(rawExtension *runtime.RawExtension) (mapiv1.PowerVSMachineProviderConfig, error) {
 	if rawExtension == nil {
 		return mapiv1.PowerVSMachineProviderConfig{}, nil
@@ -229,7 +229,7 @@ func (m *powerVSMachineAndInfra) toPowerVSMachine(providerSpec mapiv1.PowerVSMac
 		Processors:    providerSpec.Processors,
 		MemoryGiB:     providerSpec.MemoryGiB,
 		Network:       network,
-		// ProviderID. This is populated when this is called in higher level funcs (ToMachine(), ToMachineSet()).
+		// ProviderID. Not populated by this conversion.
 	}
 
 	// CredentialsSecret - TODO(MULTIARCH-5195): Explore on what needs to happen regarding credentials secrets.

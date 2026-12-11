@@ -59,8 +59,8 @@ func fromMAPIMachineToCAPIMachine(mapiMachine *mapiv1beta1.Machine, apiGroup, ki
 			// ClusterName: // ClusterName not populated here. It is added by higher level functions.
 			// AuthoritativeAPI: // AuthoritativeAPI not populated here. Ignore as this is part of the conversion mechanism.
 
-			// Version:        // TODO(OCPCLOUD-2714): To be prevented by VAP.
-			// ReadinessGates: // TODO(OCPCLOUD-2714): To be prevented by VAP.
+			// Version:        // Not present on the MAPI API. Prevented on CAPI Machines by the openshift-cluster-api-prevent-setting-of-capi-fields-unsupported-by-mapi VAP.
+			// ReadinessGates: // Not present on the MAPI API. Prevented on CAPI Machines by the openshift-cluster-api-prevent-setting-of-capi-fields-unsupported-by-mapi VAP.
 			// NodeDrainTimeout:        // TODO(OCPCLOUD-2715): not present on the MAPI API, we should implement them for feature parity.
 			// NodeVolumeDetachTimeout: // TODO(OCPCLOUD-2715): not present on the MAPI API, we should implement them for feature parity.
 			// NodeDeletionTimeout:     // TODO(OCPCLOUD-2715): not present on the MAPI API, we should implement them for feature parity.
@@ -342,7 +342,7 @@ func convertMAPIMachineConditionsToCAPIMachineV1Beta2StatusConditions(mapiMachin
 	// and/or don't support "matching" higher level abstractions for the conversion of a MachineSet from MAPI to CAPI
 
 	// Paused condition
-	// We ignore paused condition at this level as it is handled by the machineSetMigration controller.
+	// We ignore paused condition at this level as it is handled by the machineMigration controller.
 
 	// Deleting condition
 	isDeleting := mapiMachine.DeletionTimestamp != nil && !mapiMachine.DeletionTimestamp.IsZero()
@@ -367,8 +367,8 @@ func convertMAPIMachineAddressesToCAPI(mapiAddresses []corev1.NodeAddress) (clus
 
 	// Addresses are slightly different between MAPI/CAPI.
 	// In CAPI the address type can be: Hostname, ExternalIP, InternalIP, ExternalDNS or InternalDNS
-	// In MAPI the address type can be: Hostname, ExternalIP, InternalIP (missing ExternalDNS and InternalDNS)
-	// This is fine when going from MAPI to CAPI, but needs to be handled when going from CAPI to MAPI.
+	// In MAPI the address type can be: Hostname, ExternalIP, InternalIP, ExternalDNS or InternalDNS
+	// These map 1:1 in both directions; unrecognized address types are reported as errors and skipped.
 	for _, addr := range mapiAddresses {
 		var t clusterv1.MachineAddressType
 
@@ -420,8 +420,8 @@ func convertMAPIMachineAddressesToCAPIV1Beta1(mapiAddresses []corev1.NodeAddress
 // convertMAPIMachinePhaseToCAPI converts MAPI machine phase to CAPI format.
 func convertMAPIMachinePhaseToCAPI(mapiPhase *string) string {
 	// Phase is slightly different between MAPI/CAPI.
-	// In CAPI can be one of: Pending;Provisioning;Provisioned;Running;Deleting;Deleted;Failed;Unknown
-	// In MAPI can be one of: Provisioning;Provisioned;Running;Deleting;Failed (missing Pending,Unknown)
+	// In CAPI can be one of: Pending;Provisioning;Provisioned;Running;Updating;Deleting;Deleted;Failed;Unknown
+	// In MAPI can be one of: Provisioning;Provisioned;Running;Deleting;Failed (missing Pending,Updating,Deleted,Unknown)
 	// This is fine when going from MAPI to CAPI, but needs to be handled when going from CAPI to MAPI.
 	// MAPI and CAPI phases are compatible, but we need to handle the pointer vs string difference
 	return ptr.Deref(mapiPhase, "")
@@ -436,12 +436,12 @@ func convertMAPIMachineErrorReasonToCAPIFailureReason(mapiErrorReason *mapiv1bet
 	return ptr.To(capierrors.MachineStatusError(*mapiErrorReason))
 }
 
-// convertMAPIMachineErrorMessageToCAPIFailureMessage converts MAPI MachineStatusError to CAPI MachineStatusError.
+// convertMAPIMachineErrorMessageToCAPIFailureMessage converts the MAPI Machine error message to the CAPI Machine failure message.
 func convertMAPIMachineErrorMessageToCAPIFailureMessage(mapiErrorMessage *string) *string {
 	return mapiErrorMessage
 }
 
-// deriveCAPIBootstrapDataSecretCreatedFromMAPI derives the CAPI BootstrapReady field from MAPI machine state.
+// deriveCAPIBootstrapDataSecretCreatedFromMAPI derives the CAPI Initialization.BootstrapDataSecretCreated field from MAPI machine state.
 func deriveCAPIBootstrapDataSecretCreatedFromMAPI(mapiMachine *mapiv1beta1.Machine) *bool {
 	// Bootstrap is considered ready if the machine is in Running, Deleting phases
 	if mapiMachine.Status.Phase != nil {
@@ -453,7 +453,7 @@ func deriveCAPIBootstrapDataSecretCreatedFromMAPI(mapiMachine *mapiv1beta1.Machi
 	return nil
 }
 
-// deriveCAPIInfrastructureProvisionedFromMAPI derives the CAPI InfrastructureReady field from MAPI machine state.
+// deriveCAPIInfrastructureProvisionedFromMAPI derives the CAPI Initialization.InfrastructureProvisioned field from MAPI machine state.
 func deriveCAPIInfrastructureProvisionedFromMAPI(mapiMachine *mapiv1beta1.Machine) *bool {
 	// Infrastructure is considered ready if the machine is in Provisioned, Running, Deleting phases
 	if mapiMachine.Status.Phase != nil {

@@ -1022,17 +1022,17 @@ func (r *MachineSetSyncReconciler) ensureMAPIMachineSetStatusUpdated(ctx context
 // setChangedCAPIMachineSetStatusFields sets the updated fields in the CAPI machine set status.
 // Note: ObservedGeneration is handled after calling this function.
 func setChangedCAPIMachineSetStatusFields(existingCAPIMachineSet, convertedCAPIMachineSet *clusterv1.MachineSet) {
-	// convertedCAPIMachine holds the computed and desired status changes converted from the source MAPI machine, so apply them to the existing existingCAPIMachine.
+	// convertedCAPIMachineSet holds the computed and desired status changes converted from the source MAPI machine set, so apply them to the existing existingCAPIMachineSet.
 	// Merge the v1beta1 conditions.
 	util.EnsureCAPIDeprecatedV1Beta1Conditions(existingCAPIMachineSet, convertedCAPIMachineSet)
 
-	// Copy them back to the convertedCAPIMachine.
+	// Copy them back to the convertedCAPIMachineSet.
 	convertedCAPIMachineSet.Status.Conditions = existingCAPIMachineSet.Status.Conditions
 
 	// Merge the v1beta2 conditions.
 	util.EnsureCAPIConditions(existingCAPIMachineSet, convertedCAPIMachineSet)
 
-	// Finally overwrite the entire existingCAPIMachine status with the convertedCAPIMachine status.
+	// Finally overwrite the entire existingCAPIMachineSet status with the convertedCAPIMachineSet status.
 	existingCAPIMachineSet.Status = convertedCAPIMachineSet.Status
 }
 
@@ -1089,7 +1089,8 @@ func setChangedMAPIMachineSetStatusFields(existingMAPIMachineSet, convertedMAPIM
 	// Copy them back to the convertedMAPIMachineSet.
 	convertedMAPIMachineSet.Status.Conditions = existingMAPIMachineSet.Status.Conditions
 
-	// Keep the current SynchronizedGeneration and AuthorativeAPI. They get handled separately in `applySynchronizedConditionWithPatch`
+	// Keep the current SynchronizedGeneration and AuthoritativeAPI. SynchronizedGeneration gets handled separately in `applySynchronizedConditionWithPatch`,
+	// and AuthoritativeAPI is managed by the migration controller.
 	convertedMAPIMachineSet.Status.SynchronizedGeneration = existingMAPIMachineSet.Status.SynchronizedGeneration
 	convertedMAPIMachineSet.Status.AuthoritativeAPI = existingMAPIMachineSet.Status.AuthoritativeAPI
 
@@ -1466,7 +1467,7 @@ func restoreMAPIFields(existingMAPIMachineSet, convertedMAPIMachineSet *mapiv1be
 }
 
 // isTerminalConfigurationError returns true if the provided error is
-// errInvalidClusterInfraReference or errInvalidInfraMachineTemplateReference.
+// errInvalidInfraClusterReference or errInvalidInfraMachineTemplateReference.
 func isTerminalConfigurationError(err error) bool {
 	if errors.Is(err, errInvalidInfraClusterReference) || errors.Is(err, errInvalidInfraMachineTemplateReference) {
 		return true

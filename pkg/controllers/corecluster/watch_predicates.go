@@ -32,7 +32,7 @@ func coreClusterPredicate(namespace string) predicate.Funcs {
 	}
 }
 
-// isOwnedCoreCluster checks whether an object is an owned provider component.
+// isOwnedCoreCluster reports whether the object is in the given namespace.
 func isOwnedCoreCluster(obj runtime.Object, namespace string) bool {
 	cO, ok := obj.(client.Object)
 	if !ok {

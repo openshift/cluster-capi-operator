@@ -34,7 +34,7 @@ import (
 )
 
 // staticRelatedObjects returns the hardcoded relatedObjects entries that match
-// the CVO manifest (manifests/0000_30_cluster-api_12_clusteroperator.yaml).
+// the CVO manifest (manifests/0000_30_cluster-api-operator_08_clusteroperator.yaml).
 // These are static entries that are always present regardless of which CAPI
 // providers are installed.
 func staticRelatedObjects() []configv1.ObjectReference {

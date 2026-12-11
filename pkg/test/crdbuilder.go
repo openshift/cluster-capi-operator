@@ -43,10 +43,10 @@ var (
 	// fakeCoreProviderCRD is a fake CoreProvider CRD.
 	fakeCoreProviderCRD = GenerateSchemalessSpecStatusCRD(operatorGroupVersion.WithKind(fakeCoreProviderKind))
 
-	// fakeInfrastructureProviderKind is the Kind for the CoreProvider.
+	// fakeInfrastructureProviderKind is the Kind for the InfrastructureProvider.
 	fakeInfrastructureProviderKind = "InfrastructureProvider"
 
-	// fakeInfrastructureProviderCRD is a fake CoreProvider CRD.
+	// fakeInfrastructureProviderCRD is a fake InfrastructureProvider CRD.
 	fakeInfrastructureProviderCRD = GenerateSchemalessSpecStatusCRD(operatorGroupVersion.WithKind(fakeInfrastructureProviderKind))
 
 	// clusterGroupVersion is group version used for cluster objects.
@@ -115,10 +115,10 @@ var (
 	// fakeAWSMachineCRD is a fake AWSMachine CRD.
 	fakeAWSMachineCRD = generateProviderCRD(v1beta2InfrastructureGroupVersion.WithKind(fakeAWSMachineKind))
 
-	// fakeAzureClusterKind is the Kind for the AWSCluster.
+	// fakeAzureClusterKind is the Kind for the AzureCluster.
 	fakeAzureClusterKind = "AzureCluster"
 
-	// fakeAWSClusterCRD is a fake AzureCluster CRD.
+	// fakeAzureClusterCRD is a fake AzureCluster CRD.
 	fakeAzureClusterCRD = generateProviderCRD(v1beta2InfrastructureGroupVersion.WithKind(fakeAzureClusterKind))
 
 	// fakeGCPClusterKind is the Kind for the GCPCluster.

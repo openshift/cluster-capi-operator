@@ -325,7 +325,8 @@ func (m *ConditionMatcher) NegatedFailureMessage(actual interface{}) string {
 
 // toMatcher converts a value to a GomegaMatcher.
 // If the value is already a GomegaMatcher, it returns it as-is.
-// Otherwise, it wraps the value in gomega.Equal().
+// Otherwise, it wraps the value in gomega.BeEquivalentTo(), first converting
+// fmt.Stringer values to their String() result.
 func toMatcher(v interface{}) types.GomegaMatcher {
 	if matcher, ok := v.(types.GomegaMatcher); ok {
 		return matcher

@@ -97,7 +97,7 @@ func (r *UpgradeableController) reconcile(ctx context.Context) UpgradeableResult
 
 // deleteObject deletes only the instance that was observed. A failed pod is
 // replaced by the next assessment; a pod left over from an assessment that no
-// longer applies is ignored rather than collected.
+// longer applies is deleted so it can be recreated under its fixed name.
 func (r *UpgradeableController) deleteObject(ctx context.Context, obj client.Object) error {
 	if obj.GetDeletionTimestamp() != nil {
 		return nil

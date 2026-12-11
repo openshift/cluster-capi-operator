@@ -57,7 +57,7 @@ func fromCAPIMachineSetToMAPIMachineSet(capiMachineSet *clusterv1.MachineSet) (*
 	// metadata.OwnerReferences - handled by the machineSetSync controller.
 	// capiMachineSet.Spec.ClusterName - Ignore this as it can be reconstructed from the infra object.
 	// capiMachineSet.Spec.Template.Spec - Ignore as we convert this at a higher level using the Machine conversion logic.
-	// capiMachineSet.Spec.MachineNamingStrategy - Not supported in MAPI, no equivalent field exists.
+	// capiMachineSet.Spec.MachineNaming - Not supported in MAPI, no equivalent field exists.
 
 	if len(errs) > 0 {
 		// Return the mapiMachine so that the logic continues and collects all possible conversion errors.
@@ -96,7 +96,7 @@ func convertCAPIMachineSetStatusToMAPI(capiStatus clusterv1.MachineSetStatus) ma
 	}
 
 	// unused fields from CAPI MachineSetStatus
-	// - V1Beta2: for now we use the V1Beta1 status fields to obtain the status of the MAPI MachineSet.
+	// - Conditions, ReadyReplicas, AvailableReplicas, UpToDateReplicas: for now we use the Deprecated.V1Beta1 status fields to obtain the status of the MAPI MachineSet.
 
 	return mapiStatus
 }

@@ -340,7 +340,7 @@ func (r *InfraClusterController) getRawMAPIProviderSpec(ctx context.Context, cl 
 		newest := sortedMachines[0]
 
 		// Take the Provider Spec of the first in the machines slice
-		// as a the one to be put on the ControlPlaneMachineSet spec.
+		// as the one returned to the caller.
 		// Since the `machines` slice is sorted by descending creation time
 		// we are guaranteed to get the newest Provider Spec of a machine.
 		// This is done so that if there are control plane machines with differing

@@ -223,7 +223,7 @@ func NewDefaultDiffer(opts ...DiffOption) *differ {
 
 		// Options for handling of metadata fields.
 
-		// Special handling for Cluster API's conversion-data label.
+		// Special handling for Cluster API's conversion-data annotation.
 		WithIgnoreField("metadata", "annotations", "cluster.x-k8s.io/conversion-data"),
 
 		WithIgnoreField("metadata", "name"),

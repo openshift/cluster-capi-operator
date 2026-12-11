@@ -414,7 +414,7 @@ func ignoreMachineProviderSpec(in mapiv1beta1.MachineSpec) mapiv1beta1.MachineSp
 	return *out
 }
 
-// ignoreMachineSetProviderSpec returns a copy of the MachineSpec with the ProviderSpec field set to nil.
+// ignoreMachineSetProviderSpec returns a copy of the MachineSetSpec with the Template.Spec.ProviderSpec.Value field set to nil.
 // This is used so that we can separate the comparison of the ProviderSpec field.
 func ignoreMachineSetProviderSpec(in mapiv1beta1.MachineSetSpec) mapiv1beta1.MachineSetSpec {
 	out := in.DeepCopy()
@@ -423,8 +423,8 @@ func ignoreMachineSetProviderSpec(in mapiv1beta1.MachineSetSpec) mapiv1beta1.Mac
 	return *out
 }
 
-// ignoreMachineProviderStatus returns a copy of the MachineSpec with the ProviderSpec field set to nil.
-// This is used so that we can separate the comparison of the ProviderSpec field.
+// ignoreMachineProviderStatus returns a copy of the MachineStatus with the ProviderStatus field set to nil.
+// This is used so that we can separate the comparison of the ProviderStatus field.
 func ignoreMachineProviderStatus(in mapiv1beta1.MachineStatus) mapiv1beta1.MachineStatus {
 	out := in.DeepCopy()
 	out.ProviderStatus = nil
@@ -854,7 +854,7 @@ func fuzzMAPIMachineSetSpecDeletePolicy(deletePolicy *string, c randfill.Continu
 	} //nolint:wsl
 }
 
-// fuzzCAPIMachineSetSpecDeletionOrder fuzzes a single CAPI MachineSetDeletePolicy with valid values.
+// fuzzCAPIMachineSetSpecDeletionOrder fuzzes a single CAPI MachineSetDeletionOrder with valid values.
 func fuzzCAPIMachineSetSpecDeletionOrder(deletePolicy *clusterv1.MachineSetDeletionOrder, c randfill.Continue) {
 	switch c.Int31n(3) {
 	case 0:
@@ -878,8 +878,7 @@ func fuzzCAPIMachineSetSpecDeletionOrder(deletePolicy *clusterv1.MachineSetDelet
 //nolint:dupl
 func fuzzMAPIMachineStatusAddress(address *corev1.NodeAddress, c randfill.Continue) {
 	// Fuzz the address type to one of the valid types for MAPI machines
-	// Based on the conversion code, MAPI supports: Hostname, ExternalIP, InternalIP
-	// (ExternalDNS and InternalDNS are not supported in MAPI conversion)
+	// Based on the conversion code, MAPI supports: Hostname, ExternalIP, InternalIP, ExternalDNS and InternalDNS
 	switch c.Int31n(5) {
 	case 0:
 		address.Type = corev1.NodeHostName
@@ -994,8 +993,7 @@ func fuzzCAPIMachineStatusPhase(phase *string, c randfill.Continue) {
 //nolint:dupl
 func fuzzCAPIMachineStatusAddress(address *clusterv1.MachineAddress, c randfill.Continue) {
 	// Fuzz the address type to one of the valid types for CAPI machines
-	// Based on the conversion code, CAPI supports: Hostname, ExternalIP, InternalIP
-	// (ExternalDNS and InternalDNS are not supported in CAPI conversion)
+	// Based on the conversion code, CAPI supports: Hostname, ExternalIP, InternalIP, ExternalDNS and InternalDNS
 	switch c.Int31n(5) {
 	case 0:
 		address.Type = clusterv1.MachineHostName

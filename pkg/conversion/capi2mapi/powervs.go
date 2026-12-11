@@ -46,7 +46,7 @@ type machineAndPowerVSMachineAndPowerVSCluster struct {
 	excludeMachineAPILabelsAndAnnotations bool
 }
 
-// machineSetAndPowerVSMachineTemplateAndPowerVSCluster stores the details of a Cluster API MachineSet and PowerVSMachineTemplate and AWSCluster.
+// machineSetAndPowerVSMachineTemplateAndPowerVSCluster stores the details of a Cluster API MachineSet and IBMPowerVSMachineTemplate and IBMPowerVSCluster.
 type machineSetAndPowerVSMachineTemplateAndPowerVSCluster struct {
 	machineSet     *clusterv1.MachineSet
 	template       *ibmpowervsv1.IBMPowerVSMachineTemplate
@@ -59,7 +59,7 @@ func FromMachineAndPowerVSMachineAndPowerVSCluster(m *clusterv1.Machine, pm *ibm
 	return &machineAndPowerVSMachineAndPowerVSCluster{machine: m, powerVSMachine: pm, powerVSCluster: pc}
 }
 
-// FromMachineSetAndPowerVSMachineTemplateAndPowerVSCluster wraps a CAPI MachineSet and CAPIBM PowerVSMachineTemplate and CAPIBM PowerVSCluster into a capi2mapi MachineSetAndAWSMachineTemplateAndAWSCluster.
+// FromMachineSetAndPowerVSMachineTemplateAndPowerVSCluster wraps a CAPI MachineSet and CAPIBM PowerVSMachineTemplate and CAPIBM PowerVSCluster into a capi2mapi MachineSetAndMachineTemplate.
 func FromMachineSetAndPowerVSMachineTemplateAndPowerVSCluster(ms *clusterv1.MachineSet, mts *ibmpowervsv1.IBMPowerVSMachineTemplate, pc *ibmpowervsv1.IBMPowerVSCluster) MachineSetAndMachineTemplate {
 	return machineSetAndPowerVSMachineTemplateAndPowerVSCluster{
 		machineSet:     ms,
@@ -82,7 +82,7 @@ func FromMachineSetAndPowerVSMachineTemplateAndPowerVSCluster(ms *clusterv1.Mach
 	}
 }
 
-// ToMachine converts a capi2mapi MachineAndPowerVSMachineTemplate into a MAPI Machine.
+// ToMachine converts a capi2mapi machineAndPowerVSMachineAndPowerVSCluster into a MAPI Machine.
 func (m machineAndPowerVSMachineAndPowerVSCluster) ToMachine() (*mapiv1beta1.Machine, []string, error) {
 	if m.machine == nil || m.powerVSMachine == nil || m.powerVSCluster == nil {
 		return nil, nil, errCAPIMachinePowerVSMachinePowerVSClusterCannotBeNil
@@ -130,7 +130,7 @@ func (m machineAndPowerVSMachineAndPowerVSCluster) ToMachine() (*mapiv1beta1.Mac
 	return mapiMachine, warnings, nil
 }
 
-// ToMachineSet converts a capi2mapi MachineAndPowerVSMachineTemplate into a MAPI MachineSet.
+// ToMachineSet converts a capi2mapi machineSetAndPowerVSMachineTemplateAndPowerVSCluster into a MAPI MachineSet.
 func (m machineSetAndPowerVSMachineTemplateAndPowerVSCluster) ToMachineSet() (*mapiv1beta1.MachineSet, []string, error) {
 	if m.machineSet == nil || m.template == nil || m.powerVSCluster == nil || m.machineAndPowerVSMachineAndPowerVSCluster == nil {
 		return nil, nil, errCAPIMachineSetPowerVSMachineTemplatePowerVSClusterCannotBeNil

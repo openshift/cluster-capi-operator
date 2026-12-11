@@ -213,7 +213,7 @@ func resolveRouterAndExternalNetwork(ctx context.Context, log logr.Logger, netwo
 		return nil, externalNetwork, disableExternalNetwork, nil
 	}
 
-	// NOTE(stephenfin): The only reason we set ExternalNetworkID in the cluster spec is to avoid
+	// NOTE(stephenfin): The only reason we set ExternalNetwork in the cluster spec is to avoid
 	// an error reconciling the external network if it isn't set. If CAPO ever no longer requires
 	// this we can just not set it and remove much of the code above. We don't actually use it.
 	return &openstackv1.RouterParam{ID: ptr.To(router.ID)}, &openstackv1.NetworkParam{ID: ptr.To(router.GatewayInfo.NetworkID)}, false, nil

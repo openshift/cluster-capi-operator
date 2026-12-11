@@ -135,7 +135,7 @@ func (r *InfraClusterController) createNewAzureSecret(ctx context.Context, cl cl
 	return nil
 }
 
-// ensureClusterIdentity ensures the AzureClusterSecret exists, and if it doesn't, creates it.
+// ensureClusterIdentity ensures the AzureClusterIdentity exists, and if it doesn't, creates it.
 func (r *InfraClusterController) ensureClusterIdentity(ctx context.Context, capzManagerBootstrapSecret corev1.Secret) error {
 	azureClusterIdentity := &azurev1.AzureClusterIdentity{}
 	// Get the Azure Cluster Identity.
@@ -153,7 +153,7 @@ func (r *InfraClusterController) ensureClusterIdentity(ctx context.Context, capz
 	return nil
 }
 
-// createNewAzureClusterIdenity creates a new AzureClusterIdentity.
+// createAzureClusterIdentity creates a new AzureClusterIdentity.
 func (r *InfraClusterController) createAzureClusterIdentity(ctx context.Context, capzManagerBootstrapSecret corev1.Secret) error {
 	azureClientID, ok := capzManagerBootstrapSecret.Data["azure_client_id"]
 	if !ok {
@@ -170,8 +170,8 @@ func (r *InfraClusterController) createAzureClusterIdentity(ctx context.Context,
 			Name:      r.Infra.Status.InfrastructureName,
 			Namespace: r.CAPINamespace,
 			Annotations: map[string]string{
-				// The ManagedBy Annotation is set so CAPI infra providers ignore the InfraCluster object,
-				// as that's managed externally, in this case by the cluster-capi-operator's infracluster controller.
+				// The ManagedBy Annotation marks the AzureClusterIdentity as managed by
+				// the cluster-capi-operator's infracluster controller.
 				clusterv1.ManagedByAnnotation: managedByAnnotationValueClusterCAPIOperatorInfraClusterController,
 			},
 		},
@@ -240,7 +240,7 @@ func (r *InfraClusterController) ensureAzureInfraCluster(ctx context.Context, ta
 	return nil
 }
 
-// createNewAzureCluster creates a new Azure Infra Cluster.
+// newAzureCluster builds a new Azure Infra Cluster.
 func (r *InfraClusterController) newAzureCluster(providerSpec *mapiv1beta1.AzureMachineProviderSpec, apiURL *url.URL, port int32, location string) *azurev1.AzureCluster {
 	return &azurev1.AzureCluster{
 		ObjectMeta: metav1.ObjectMeta{

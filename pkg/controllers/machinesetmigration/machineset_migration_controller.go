@@ -254,8 +254,8 @@ func (r *MachineSetMigrationReconciler) ensureUnpauseRequestedOnNewAuthoritative
 		// which only updates its status
 		// see: https://github.com/kubernetes-sigs/cluster-api-provider-ibmcloud/blob/main/controllers/ibmpowervsmachinetemplate_controller.go
 	case mapiv1beta1.MachineAuthorityMachineAPI:
-		// For requesting unpausing of a MAPI resource, it is sufficient to switch the spec.AuthoritativeAPI field on the MAPI resource.
-		// which is already done before this code runs in this controller. Nothing to do here.
+		// For requesting unpausing of a MAPI resource, it is sufficient to set the status.authoritativeAPI field on the MAPI resource to MachineAPI,
+		// which Reconcile does after this function returns. Nothing to do here.
 	case mapiv1beta1.MachineAuthorityMigrating:
 		// Value is disallowed by the openAPI schema validation.
 	}
@@ -270,7 +270,7 @@ func (r *MachineSetMigrationReconciler) requestOldAuthoritativeResourcePaused(ct
 	//nolint:wsl
 	switch ms.Spec.AuthoritativeAPI {
 	case mapiv1beta1.MachineAuthorityClusterAPI:
-		// For requesting pausing of a MAPI resource, it is sufficient to switch the spec.AuthoritativeAPI field on the MAPI resource.
+		// For requesting pausing of a MAPI resource, it is sufficient to set the status.authoritativeAPI field on the MAPI resource to Migrating,
 		// which is already done before this code runs in this controller.
 	case mapiv1beta1.MachineAuthorityMachineAPI:
 		// For requesting pausing of a CAPI resource, set the paused annotation on it.

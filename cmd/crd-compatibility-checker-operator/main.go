@@ -127,7 +127,7 @@ func getContainerImage(ctx context.Context, k8sClient client.Reader) (string, er
 		return "", fmt.Errorf("unable to get pod %s/%s: %w", podNamespace, podName, err)
 	}
 
-	// Find the crd-compatibility-checker-operator container
+	// Find the compatibility-requirements-operator (managerName) container
 	for _, container := range pod.Spec.Containers {
 		if container.Name == managerName {
 			return container.Image, nil

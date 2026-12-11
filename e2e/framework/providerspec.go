@@ -43,8 +43,8 @@ func GetFirstMAPIMachineSet(ctx context.Context, cl client.Client) *mapiv1beta1.
 	return machineSet
 }
 
-// GetMAPIProviderSpec returns a sample worker MachineSet, obtained via GetFirstMAPIMachineSet,
-// and unmarshals its ProviderSpec into the given type T.
+// GetMAPIProviderSpec gets a sample worker MachineSet via GetFirstMAPIMachineSet and
+// returns its ProviderSpec unmarshalled into a new value of type T.
 func GetMAPIProviderSpec[T any](ctx context.Context, cl client.Client) *T {
 	GinkgoHelper()
 

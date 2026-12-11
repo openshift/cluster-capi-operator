@@ -32,7 +32,7 @@ func infraClusterPredicate(namespace string) predicate.Funcs {
 	}
 }
 
-// isOwnedInfraCluster checks whether an object is an owned provider component.
+// isOwnedCInfraCluster reports whether the object is in the given namespace.
 func isOwnedCInfraCluster(obj runtime.Object, namespace string) bool {
 	cO, ok := obj.(client.Object)
 	if !ok {

@@ -47,7 +47,7 @@ var (
 
 const servedVersionComparatorName = "servedVersionRemoval"
 
-// factory is a function used to initialize a ServedVersionRemoval validation
+// servedVersionComparatorFactory initializes a ServedVersionRemoval validation
 // implementation based on the provided configuration.
 func servedVersionComparatorFactory(_ map[string]interface{}) (validations.Validation, error) {
 	return &servedVersionRemoval{}, nil
