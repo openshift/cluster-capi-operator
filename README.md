@@ -8,7 +8,7 @@ Note: This operator only runs on TechPreview clusters.
 
 # Managed resources
 
-- Cluster API provider components - core Cluster API and infrastructure provider (AWS, GCP, Azure, etc.) manifests, read from the provider images listed in the `capi-installer-images` ConfigMap and applied by the [revision installer](docs/controllers/revision-installer.md).
+- Cluster API provider components - core Cluster API and infrastructure provider (AWS, GCP, Azure, etc.) manifests, read from the provider images listed in the `capi-installer-images` ConfigMap and applied by the [revision installer](docs/controllers/revision-installer.md). Images referenced by older revisions are also used while those revisions remain in `ClusterAPI` status, for example during an upgrade, even when the ConfigMap no longer lists them. Older revisions are removed from the status once the newest revision has been fully applied.
 - [Cluster](https://cluster-api.sigs.k8s.io/developer/architecture/controllers/cluster.html) - CAPI Cluster CR that
 represents current cluster, it is treated as management and workload cluster at the same time.
 - [InfrastructureCluster](https://cluster-api.sigs.k8s.io/developer/providers/cluster-infrastructure.html) - CAPI Infrastructure Cluster CR that represents the infrastructure cluster.

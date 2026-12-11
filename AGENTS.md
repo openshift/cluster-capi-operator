@@ -33,7 +33,7 @@ The operator consists of the following binaries:
 
 The repository also includes:
 
-- **manifests-gen** (`manifests-gen/`) - Standalone tool that transforms upstream Cluster API provider manifests into OpenShift-compatible format, applying OpenShift-specific annotations, replacing cert-manager with service-ca, and generating provider ConfigMaps with compressed components
+- **manifests-gen** (`manifests-gen/`) - Standalone tool that transforms upstream Cluster API provider manifests into OpenShift-compatible format, applying OpenShift-specific annotations and replacing cert-manager with service-ca. For each profile it writes YAML `manifests.yaml` and `metadata.yaml` files to `<manifests-path>/<profile>/`, the `capi-operator-manifests/` layout that the operator reads from provider images. With `--manifests-summary` it also writes a `manifests-summary.yaml` list of the generated resources to the same directory; the operator does not read this file
 
 ### Key Controllers
 
