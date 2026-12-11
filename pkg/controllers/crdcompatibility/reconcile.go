@@ -21,6 +21,7 @@ import (
 	"errors"
 	"fmt"
 	"slices"
+	"time"
 
 	"github.com/go-logr/logr"
 	admissionregistrationv1 "k8s.io/api/admissionregistration/v1"
@@ -67,6 +68,11 @@ type reconcileState struct {
 
 // Reconcile handles the reconciliation of CompatibilityRequirement resources.
 func (r *CompatibilityRequirementReconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.Result, error) {
+	// Wait for the hosted leader to install the static registrations.
+	if !r.registration.ready() {
+		return ctrl.Result{RequeueAfter: 2 * time.Second}, nil
+	}
+
 	logger := logf.FromContext(ctx)
 
 	// Fetch the CompatibilityRequirement instance
@@ -87,6 +93,11 @@ func (r *CompatibilityRequirementReconciler) Reconcile(ctx context.Context, req 
 
 	if errors.Join(reconcileErr, err) != nil {
 		return ctrl.Result{}, errors.Join(reconcileErr, err)
+	}
+
+	if r.registration.refreshInterval > 0 && obj.DeletionTimestamp.IsZero() && isObjectValidationWebhookEnabled(obj) {
+		// CA volume changes do not produce guest API watch events.
+		return ctrl.Result{RequeueAfter: r.registration.refreshInterval}, nil
 	}
 
 	return result, nil
@@ -216,6 +227,9 @@ func (r *reconcileState) ensureObjectValidationWebhook(ctx context.Context, obj 
 	}
 
 	webhookConfig := objectvalidation.ValidatingWebhookConfigurationFor(obj, r.compatibilityCRD)
+	if err := r.registration.configureValidating(webhookConfig); err != nil {
+		return fmt.Errorf("failed to configure validating webhook: %w", err)
+	}
 
 	existingWebhookConfig := &admissionregistrationv1.ValidatingWebhookConfiguration{}
 	if err := r.client.Get(ctx, types.NamespacedName{Name: webhookConfig.Name}, existingWebhookConfig); err != nil && !apierrors.IsNotFound(err) {
@@ -275,6 +289,9 @@ func (r *reconcileState) ensureObjectPruningWebhook(ctx context.Context, obj *op
 	}
 
 	webhookConfig := objectpruning.MutatingWebhookConfigurationFor(obj, r.compatibilityCRD)
+	if err := r.registration.configureMutating(webhookConfig); err != nil {
+		return fmt.Errorf("failed to configure mutating webhook: %w", err)
+	}
 
 	existingWebhookConfig := &admissionregistrationv1.MutatingWebhookConfiguration{}
 	if err := r.client.Get(ctx, types.NamespacedName{Name: webhookConfig.Name}, existingWebhookConfig); err != nil && !apierrors.IsNotFound(err) {

@@ -24,7 +24,7 @@ Controllers design can be found here:
 - [Core cluster Controller](docs/controllers/core-cluster.md)
 - [Infra cluster Controller](docs/controllers/infra-cluster.md)
 - [Secret sync Controller](docs/controllers/secretsync.md)
-- [CRD Compatibility Checker Operator](docs/controllers/crd-compatibility-checker-operator.md)
+- [CRD Compatibility Checker (standalone and hosted)](docs/controllers/crd-compatibility-checker.md)
 - [Revision installer](docs/controllers/revision-installer.md)
 
 ## New infrastructure provider onboarding
