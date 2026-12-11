@@ -723,6 +723,25 @@ func blockDeviceMappingSpecToVolume(fldPath *field.Path, bdm mapiv1beta1.BlockDe
 		errs = append(errs, field.Invalid(fldPath.Child("ebs", "deleteOnTermination"), bdm.EBS.DeprecatedDeleteOnTermination, "non-root volumes must be deleted on termination, unsupported value false"))
 	}
 
+	volumeType := awsv1.VolumeType(ptr.Deref(bdm.EBS.VolumeType, ""))
+	iops := ptr.Deref(bdm.EBS.Iops, 0)
+
+	if iops > 0 {
+		switch volumeType {
+		case awsv1.VolumeTypeIO1, awsv1.VolumeTypeIO2, awsv1.VolumeTypeGP3:
+			// IOPS is supported for io1, io2, and gp3 volume types.
+		default:
+			// MAPA ignores IOPS for volume types other than io1, io2, and gp3.
+			// See https://github.com/openshift/machine-api-provider-aws/blob/main/pkg/actuators/machine/instances.go
+			warnings = append(warnings, field.Invalid(
+				fldPath.Child("ebs", "iops"),
+				iops,
+				fmt.Sprintf("iops is only supported for io1, io2, and gp3 volume types, ignoring value for volume type %q", volumeType),
+			).Error())
+			iops = 0
+		}
+	}
+
 	if len(errs) > 0 {
 		return awsv1.Volume{}, warnings, errs
 	}
@@ -736,8 +755,8 @@ func blockDeviceMappingSpecToVolume(fldPath *field.Path, bdm mapiv1beta1.BlockDe
 	return awsv1.Volume{
 		DeviceName:    ptr.Deref(bdm.DeviceName, ""),
 		Size:          ptr.Deref(bdm.EBS.VolumeSize, 120), // The installer uses 120GiB by default as of 4.19.
-		Type:          awsv1.VolumeType(ptr.Deref(bdm.EBS.VolumeType, "")),
-		IOPS:          ptr.Deref(bdm.EBS.Iops, 0),
+		Type:          volumeType,
+		IOPS:          iops,
 		Throughput:    throughput,
 		Encrypted:     bdm.EBS.Encrypted,
 		EncryptionKey: capiKMSKey,
