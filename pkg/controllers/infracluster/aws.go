@@ -26,11 +26,13 @@ import (
 	"github.com/go-logr/logr"
 	cerrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/klog/v2"
 	awsv1 "sigs.k8s.io/cluster-api-provider-aws/v2/api/v1beta2"
 	clusterv1beta1 "sigs.k8s.io/cluster-api/api/core/v1beta1"
 	clusterv1 "sigs.k8s.io/cluster-api/api/core/v1beta2"
 	"sigs.k8s.io/controller-runtime/pkg/client"
+	"sigs.k8s.io/yaml"
 
 	configv1 "github.com/openshift/api/config/v1"
 	mapiv1beta1 "github.com/openshift/api/machine/v1beta1"
@@ -58,6 +60,10 @@ func (r *InfraClusterController) ensureAWSCluster(ctx context.Context, log logr.
 	if err := r.Get(ctx, client.ObjectKeyFromObject(awsCluster), awsCluster); err != nil && !cerrors.IsNotFound(err) {
 		return nil, fmt.Errorf("failed to get InfraCluster: %w", err)
 	} else if err == nil {
+		if err := r.ensureAWSClusterPublicSubnets(ctx, log, awsCluster); err != nil {
+			return nil, fmt.Errorf("failed to ensure AWSCluster public subnets: %w", err)
+		}
+
 		return awsCluster, nil
 	}
 
@@ -88,11 +94,22 @@ func (r *InfraClusterController) ensureAWSCluster(ctx context.Context, log logr.
 		return nil, fmt.Errorf("failed to get AWSCluster: %w", err)
 	}
 
+	// Best-effort: attach verified public subnets before create when EC2 is available.
+	// Failures must not block AWSCluster creation or readiness; retry on later reconciles.
+	subnetErr := r.ensureAWSClusterPublicSubnets(ctx, log, awsCluster)
+	if subnetErr != nil {
+		log.Error(subnetErr, "Failed to ensure AWSCluster public subnets before create; continuing with base AWSCluster")
+	}
+
 	if err := r.Create(ctx, awsCluster); err != nil {
 		return nil, fmt.Errorf("failed to create AWSCluster: %w", err)
 	}
 
 	log.Info("AWSCluster successfully created")
+
+	if subnetErr != nil {
+		return awsCluster, fmt.Errorf("failed to ensure AWSCluster public subnets: %w", subnetErr)
+	}
 
 	return awsCluster, nil
 }
@@ -141,6 +158,19 @@ func (r *InfraClusterController) newAWSCluster(providerSpec *mapiv1beta1.AWSMach
 	}
 
 	return target, nil
+}
+
+func unmarshalAWSMAPIProviderSpec(raw *runtime.RawExtension) (*mapiv1beta1.AWSMachineProviderConfig, error) {
+	if raw == nil || len(raw.Raw) == 0 {
+		return &mapiv1beta1.AWSMachineProviderConfig{}, nil
+	}
+
+	providerSpec := &mapiv1beta1.AWSMachineProviderConfig{}
+	if err := yaml.Unmarshal(raw.Raw, providerSpec); err != nil {
+		return nil, fmt.Errorf("unable to unmarshal AWS providerSpec: %w", err)
+	}
+
+	return providerSpec, nil
 }
 
 func (r *InfraClusterController) getAWSMAPIProviderSpec(ctx context.Context, cl client.Client) (*mapiv1beta1.AWSMachineProviderConfig, error) {

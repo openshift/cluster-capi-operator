@@ -1,0 +1,277 @@
+/*
+Copyright 2026 Red Hat, Inc.
+
+Licensed under the Apache License, Version 2.0 (the "License");
+you may not use this file except in compliance with the License.
+You may obtain a copy of the License at
+
+	http://www.apache.org/licenses/LICENSE-2.0
+
+Unless required by applicable law or agreed to in writing, software
+distributed under the License is distributed on an "AS IS" BASIS,
+WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+See the License for the specific language governing permissions and
+limitations under the License.
+*/
+package infracluster
+
+import (
+	"context"
+	"strings"
+
+	. "github.com/onsi/ginkgo/v2"
+	. "github.com/onsi/gomega"
+	"k8s.io/utils/ptr"
+	awsv1 "sigs.k8s.io/cluster-api-provider-aws/v2/api/v1beta2"
+
+	mapiv1beta1 "github.com/openshift/api/machine/v1beta1"
+)
+
+type fakeEC2Client struct {
+	subnets     []awsSubnetInfo
+	routeTables []awsRouteTable
+}
+
+func (f *fakeEC2Client) DescribeSubnets(_ context.Context, filters []awsEC2Filter) ([]awsSubnetInfo, error) {
+	var matches []awsSubnetInfo
+
+	for _, subnet := range f.subnets {
+		if subnetMatchesFilters(subnet, filters) {
+			matches = append(matches, subnet)
+		}
+	}
+
+	return matches, nil
+}
+
+func (f *fakeEC2Client) DescribeRouteTables(_ context.Context, _ string) ([]awsRouteTable, error) {
+	matches := make([]awsRouteTable, 0, len(f.routeTables))
+	matches = append(matches, f.routeTables...)
+
+	return matches, nil
+}
+
+func subnetMatchesFilters(subnet awsSubnetInfo, filters []awsEC2Filter) bool {
+	for _, filter := range filters {
+		switch {
+		case filter.Name == "subnet-id":
+			if !containsString(filter.Values, subnet.ID) {
+				return false
+			}
+		case filter.Name == "vpc-id":
+			if !containsString(filter.Values, subnet.VPCID) {
+				return false
+			}
+		case filter.Name == "availability-zone":
+			if !containsString(filter.Values, subnet.AvailabilityZone) {
+				return false
+			}
+		case strings.HasPrefix(filter.Name, "tag:"):
+			tagKey := strings.TrimPrefix(filter.Name, "tag:")
+
+			tagValue, ok := subnet.Tags[tagKey]
+			if !ok || !containsString(filter.Values, tagValue) {
+				return false
+			}
+		default:
+			// Unknown filters are ignored by the fake unless they clearly cannot match.
+		}
+	}
+
+	return true
+}
+
+func containsString(values []string, want string) bool {
+	for _, value := range values {
+		if value == want {
+			return true
+		}
+	}
+
+	return false
+}
+
+var _ = Describe("public subnet merge and verification helpers", func() {
+	DescribeTable("mergeVerifiedPublicSubnetsIntoAWSCluster",
+		func(existing awsv1.Subnets, publicSubnetIDs []string, expectChanged bool, expectConflicts []string, expected awsv1.Subnets) {
+			awsCluster := &awsv1.AWSCluster{}
+			awsCluster.Spec.NetworkSpec.Subnets = existing
+
+			result := mergeVerifiedPublicSubnetsIntoAWSCluster(awsCluster, publicSubnetIDs)
+
+			Expect(result.Changed).To(Equal(expectChanged), "merge Changed flag should match expectation")
+			Expect(result.Conflicts).To(Equal(expectConflicts), "merge Conflicts should match expectation")
+			Expect(awsCluster.Spec.NetworkSpec.Subnets).To(Equal(expected), "AWSCluster subnets after merge should match expectation")
+		},
+		Entry("adds missing public subnets",
+			awsv1.Subnets{},
+			[]string{"subnet-public-a"},
+			true,
+			nil,
+			awsv1.Subnets{{ID: "subnet-public-a", IsPublic: true}},
+		),
+		Entry("preserves existing private entries as conflicts",
+			awsv1.Subnets{{ID: "subnet-public-a", IsPublic: false}},
+			[]string{"subnet-public-a"},
+			false,
+			[]string{"subnet-public-a"},
+			awsv1.Subnets{{ID: "subnet-public-a", IsPublic: false}},
+		),
+		Entry("preserves unrelated subnets and skips already-public matches",
+			awsv1.Subnets{
+				{ID: "subnet-private-a", IsPublic: false},
+				{ID: "subnet-public-a", IsPublic: true},
+			},
+			[]string{"subnet-public-a", "subnet-public-b"},
+			true,
+			nil,
+			awsv1.Subnets{
+				{ID: "subnet-private-a", IsPublic: false},
+				{ID: "subnet-public-a", IsPublic: true},
+				{ID: "subnet-public-b", IsPublic: true},
+			},
+		),
+	)
+
+	DescribeTable("isSubnetPublicByRouteTables",
+		func(tables []awsRouteTable, subnetID string, expected bool) {
+			Expect(isSubnetPublicByRouteTables(tables, subnetID)).To(Equal(expected), "public route-table check should match expectation")
+		},
+		Entry("explicit association with active default IGW route",
+			[]awsRouteTable{{
+				ID:        "rtb-public",
+				SubnetIDs: []string{"subnet-a"},
+				Routes:    []awsRoute{{DestinationCIDR: "0.0.0.0/0", GatewayID: "igw-123", State: "active"}},
+			}},
+			"subnet-a",
+			true,
+		),
+		Entry("falls back to VPC main route table",
+			[]awsRouteTable{{
+				ID:     "rtb-main",
+				IsMain: true,
+				Routes: []awsRoute{{DestinationCIDR: "0.0.0.0/0", GatewayID: "igw-123", State: "active"}},
+			}},
+			"subnet-b",
+			true,
+		),
+		Entry("rejects IGW route that is not the IPv4 default",
+			[]awsRouteTable{{
+				ID:        "rtb-public",
+				SubnetIDs: []string{"subnet-a"},
+				Routes:    []awsRoute{{DestinationCIDR: "10.0.0.0/8", GatewayID: "igw-123", State: "active"}},
+			}},
+			"subnet-a",
+			false,
+		),
+		Entry("rejects blackhole default IGW route",
+			[]awsRouteTable{{
+				ID:        "rtb-public",
+				SubnetIDs: []string{"subnet-a"},
+				Routes:    []awsRoute{{DestinationCIDR: "0.0.0.0/0", GatewayID: "igw-123", State: "blackhole"}},
+			}},
+			"subnet-a",
+			false,
+		),
+		Entry("rejects NAT gateway default route",
+			[]awsRouteTable{{
+				ID:        "rtb-private",
+				SubnetIDs: []string{"subnet-a"},
+				Routes:    []awsRoute{{DestinationCIDR: "0.0.0.0/0", GatewayID: "nat-123", State: "active"}},
+			}},
+			"subnet-a",
+			false,
+		),
+	)
+
+	It("should build an ID selector from a Machine API provider spec with publicIP", func() {
+		idSelector := selectorFromMAPIProviderSpec(&mapiv1beta1.AWSMachineProviderConfig{
+			PublicIP: ptr.To(true),
+			Subnet:   mapiv1beta1.AWSResourceReference{ID: ptr.To("subnet-mapi")},
+		})
+		Expect(idSelector).To(Equal(&awsSubnetSelector{ID: "subnet-mapi"}), "expected subnet ID selector for publicIP Machine API providerSpec")
+	})
+
+	It("should build a filter selector from a Machine API provider spec with publicIP", func() {
+		filterSelector := selectorFromMAPIProviderSpec(&mapiv1beta1.AWSMachineProviderConfig{
+			PublicIP: ptr.To(true),
+			Placement: mapiv1beta1.Placement{
+				AvailabilityZone: "us-east-1a",
+			},
+			Subnet: mapiv1beta1.AWSResourceReference{
+				Filters: []mapiv1beta1.Filter{{Name: "tag:Name", Values: []string{"cluster-subnet-public-us-east-1a"}}},
+			},
+		})
+		Expect(filterSelector).To(Equal(&awsSubnetSelector{
+			AvailabilityZone: "us-east-1a",
+			Filters:          []awsEC2Filter{{Name: "tag:Name", Values: []string{"cluster-subnet-public-us-east-1a"}}},
+		}), "expected filter selector for publicIP Machine API providerSpec")
+	})
+
+	It("should return nil when Machine API providerSpec has publicIP false", func() {
+		Expect(selectorFromMAPIProviderSpec(&mapiv1beta1.AWSMachineProviderConfig{
+			PublicIP: ptr.To(false),
+			Subnet:   mapiv1beta1.AWSResourceReference{ID: ptr.To("subnet-private")},
+		})).To(BeNil(), "expected nil selector when publicIP is false")
+	})
+
+	It("should distinguish selectors whose filter values differ only by separators", func() {
+		keyA := subnetSelectorKey(awsSubnetSelector{
+			Filters: []awsEC2Filter{{Name: "tag:Name", Values: []string{"blue,green"}}},
+		})
+		keyB := subnetSelectorKey(awsSubnetSelector{
+			Filters: []awsEC2Filter{{Name: "tag:Name", Values: []string{"blue", "green"}}},
+		})
+		Expect(keyA).NotTo(Equal(keyB), "filter value separators must not collide in selector keys")
+	})
+
+	It("should resolve filter-only selectors within the trusted VPC", func() {
+		ec2Client := &fakeEC2Client{
+			subnets: []awsSubnetInfo{{
+				ID:               "subnet-trusted-public",
+				VPCID:            "vpc-trusted",
+				AvailabilityZone: "us-east-1a",
+				Tags:             map[string]string{"Name": "cluster-subnet-public"},
+			}, {
+				ID:               "subnet-other-public",
+				VPCID:            "vpc-other",
+				AvailabilityZone: "us-east-1a",
+				Tags:             map[string]string{"Name": "cluster-subnet-public"},
+			}},
+		}
+
+		candidates, err := resolveSubnetSelectorCandidates(context.Background(), ec2Client, "vpc-trusted", awsSubnetSelector{
+			AvailabilityZone: "us-east-1a",
+			Filters:          []awsEC2Filter{{Name: "tag:Name", Values: []string{"cluster-subnet-public"}}},
+		})
+		Expect(err).NotTo(HaveOccurred(), "failed to resolve filter-only subnet selector in trusted VPC")
+		Expect(candidates).To(HaveLen(1), "expected exactly one subnet in the trusted VPC")
+		Expect(candidates[0].ID).To(Equal("subnet-trusted-public"), "resolved subnet ID should be the trusted VPC match")
+		Expect(candidates[0].VPCID).To(Equal("vpc-trusted"), "resolved subnet should stay in the trusted VPC")
+	})
+
+	It("should keep multiple filter matches that CAPA can later filter by failure domain", func() {
+		ec2Client := &fakeEC2Client{
+			subnets: []awsSubnetInfo{{
+				ID:               "subnet-public-a",
+				VPCID:            "vpc-trusted",
+				AvailabilityZone: "us-east-1a",
+				Tags:             map[string]string{"Name": "cluster-subnet-public"},
+			}, {
+				ID:               "subnet-public-b",
+				VPCID:            "vpc-trusted",
+				AvailabilityZone: "us-east-1b",
+				Tags:             map[string]string{"Name": "cluster-subnet-public"},
+			}},
+		}
+
+		candidates, err := resolveSubnetSelectorCandidates(context.Background(), ec2Client, "vpc-trusted", awsSubnetSelector{
+			Filters: []awsEC2Filter{{Name: "tag:Name", Values: []string{"cluster-subnet-public"}}},
+		})
+		Expect(err).NotTo(HaveOccurred(), "failed to resolve multi-AZ filter selector")
+		Expect(candidates).To(ConsistOf(
+			HaveField("ID", Equal("subnet-public-a")),
+			HaveField("ID", Equal("subnet-public-b")),
+		), "filter-only selectors may match multiple AZs")
+	})
+})

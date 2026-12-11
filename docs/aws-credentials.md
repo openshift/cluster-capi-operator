@@ -9,7 +9,7 @@ The `openshift-cluster-api-aws` CredentialsRequest in `manifests/0000_30_cluster
 | Category | Permissions | Rationale |
 |----------|------------|-----------|
 | Core EC2 | `RunInstances`, `TerminateInstances`, `DescribeInstances`, `CreateTags`, `DescribeImages`, `DescribeInstanceTypes` | Instance lifecycle called on every machine create/reconcile/delete |
-| Network (unmanaged VPC) | `DescribeVpcs`, `DescribeSubnets`, `DescribeSecurityGroups`, `DescribeDhcpOptions`, `DescribeNetworkInterfaces`, `DescribeNetworkInterfaceAttribute`, `ModifyNetworkInterfaceAttribute` | Resolving VPC, subnet, and security group references for instance placement. Used even in unmanaged VPC mode. |
+| Network (unmanaged VPC) | `DescribeVpcs`, `DescribeSubnets`, `DescribeRouteTables`, `DescribeSecurityGroups`, `DescribeDhcpOptions`, `DescribeNetworkInterfaces`, `DescribeNetworkInterfaceAttribute`, `ModifyNetworkInterfaceAttribute` | Resolving VPC, subnet, and security group references for instance placement, and verifying public subnet routing (`0.0.0.0/0` → IGW) for `publicIP: true` machines. Used even in unmanaged VPC mode. |
 | Dedicated hosts | `AllocateHosts`, `ReleaseHosts` | Conditional, required when `AWSMachine.Spec.DynamicHostAllocationSpec` is set for dedicated tenancy |
 | ELB | `RegisterTargets`, `DeregisterTargets`, `RegisterInstancesWithLoadBalancer`, `DescribeTargetGroups`, `DescribeLoadBalancers`, `DescribeTargetHealth` | Conditional, gated by `IsControlPlane()`. Required for control plane machine LB registration. |
 | IAM | `PassRole` | Implicit, EC2 checks this when `RunInstances` specifies an `IamInstanceProfile` |

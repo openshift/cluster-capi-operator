@@ -126,6 +126,15 @@ rules:
 - apiGroups:
   - infrastructure.cluster.x-k8s.io
   resources:
+  - awsmachines
+  - awsmachinetemplates
+  verbs:
+  - get
+  - list
+  - watch
+- apiGroups:
+  - infrastructure.cluster.x-k8s.io
+  resources:
   - azureclusteridentities
   verbs:
   - get
@@ -173,6 +182,7 @@ rules:
   - machine.openshift.io
   resources:
   - machines
+  - machinesets
   verbs:
   - get
   - list
@@ -193,6 +203,13 @@ rules:
   - get
   - list
   - watch
+- apiGroups:
+  - ""
+  resources:
+  - events
+  verbs:
+  - create
+  - patch
 ---
 apiVersion: rbac.authorization.k8s.io/v1
 kind: Role
