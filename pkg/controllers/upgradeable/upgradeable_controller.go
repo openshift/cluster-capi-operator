@@ -169,9 +169,9 @@ func (r *UpgradeableController) SetupWithManager(mgr ctrl.Manager) error {
 				predicate.GenerationChangedPredicate{},
 			),
 		).
-		// Ownership changes can affect upgradeability without changing schemas
-		// or producing a new compatibility verdict.
-		Watches(&apiextensionsv1.CustomResourceDefinition{}, handler.EnqueueRequestsFromMapFunc(operatorstatus.ToClusterOperator), builder.WithPredicates(predicate.LabelChangedPredicate{})).
+		// Ownership and recorded storage versions can affect upgradeability without
+		// changing schemas or producing a new compatibility verdict.
+		Watches(&apiextensionsv1.CustomResourceDefinition{}, handler.EnqueueRequestsFromMapFunc(operatorstatus.ToClusterOperator), builder.WithPredicates(crdUpgradeableStateChanged())).
 		Watches(&corev1.Pod{}, handler.EnqueueRequestsFromMapFunc(operatorstatus.ToClusterOperator), builder.WithPredicates(managedAssessment())).
 		Watches(&corev1.ConfigMap{}, handler.EnqueueRequestsFromMapFunc(operatorstatus.ToClusterOperator), builder.WithPredicates(managedAssessment())).
 		// CRD remediation changes verdicts without changing the target version, so
@@ -218,6 +218,33 @@ func managedAssessment() predicate.Predicate {
 	return predicate.NewPredicateFuncs(func(obj client.Object) bool {
 		return obj.GetLabels()[assessment.ManagedLabel] == assessment.ManagedLabelValue
 	})
+}
+
+// crdUpgradeableStateChanged watches the two live CRD fields that can change an
+// upgradeability verdict without a new target assessment: installer ownership and
+// recorded storage versions.
+func crdUpgradeableStateChanged() predicate.Predicate {
+	return predicate.Or(predicate.LabelChangedPredicate{}, storedVersionsChanged())
+}
+
+// storedVersionsChanged detects status updates that do not change an object's
+// generation or labels. This lets remediation, including a storage migrator
+// removing an obsolete recorded version, promptly restore Upgradeable=True.
+func storedVersionsChanged() predicate.Predicate {
+	return predicate.Funcs{
+		UpdateFunc: func(e event.UpdateEvent) bool {
+			oldCRD, oldIsCRD := e.ObjectOld.(*apiextensionsv1.CustomResourceDefinition)
+
+			newCRD, newIsCRD := e.ObjectNew.(*apiextensionsv1.CustomResourceDefinition)
+			if !oldIsCRD || !newIsCRD {
+				return false
+			}
+
+			return !slices.Equal(oldCRD.Status.StoredVersions, newCRD.Status.StoredVersions)
+		},
+		DeleteFunc:  func(event.DeleteEvent) bool { return false },
+		GenericFunc: func(event.GenericEvent) bool { return false },
+	}
 }
 
 // conclusiveVerdictChanged passes creation and deletion through, and limits

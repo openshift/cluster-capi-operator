@@ -213,6 +213,9 @@ func (r *UpgradeableController) requirementConflicts(ctx context.Context, requir
 		return fmt.Errorf("getting CRD %s: %w", name, err)
 	}
 
+	// The installer drops a CRD declared unmanaged before processing adoption, so
+	// the explicit unmanaged declaration takes precedence over a target manifest
+	// that says the CRD may be adopted.
 	if unmanaged.Has(name) {
 		// If the CRD is declared as unmanaged, check the compatible condition.
 		if compatible.Status != metav1.ConditionFalse {
@@ -229,26 +232,73 @@ func (r *UpgradeableController) requirementConflicts(ctx context.Context, requir
 		}
 	}
 
-	// A CRD the target payload adopts is not a foreign owner: the installer's
-	// revision rewrites it to the target definition during the upgrade.
-	if adoptableByInstaller(requirement) {
-		return nil
-	}
-
-	// For CRDs not explicitly declared as unmanaged, check if the cluster-api operator managed label is present.
-	// If not, it is a conflict, as the CRD is not managed by the cluster-api operator, nor declared as unmanaged.
-	if _, managed := crd.Labels[revisiongenerator.ManagedLabelKey]; !managed {
-		return &crdConflictError{
-			CRDName:              name,
-			Reason:               foreignCRDReason,
-			Message:              "the CRD exists but is neither managed by the cluster-api operator nor declared unmanaged.",
-			CompatibilityReason:  compatible.Reason,
-			CompatibilityMessage: compatible.Message,
-			Remediation:          fmt.Sprintf("Declare %q in ClusterAPI/cluster.spec.unmanagedCustomResourceDefinitions and resolve any compatibility errors above. The unmanaged declaration cannot be removed once added.", name),
+	// Only a CRD the installer will write can fail to apply because its target
+	// omits a recorded storage version. Foreign CRDs preserve their ownership
+	// remediation; unmanaged CRDs were handled above.
+	if !adoptableByInstaller(requirement) {
+		if _, managed := crd.Labels[revisiongenerator.ManagedLabelKey]; !managed {
+			return foreignCRDConflict(name, compatible)
 		}
 	}
 
-	return nil
+	return storedVersionConflict(requirement, crd, name, compatible)
+}
+
+func foreignCRDConflict(name string, compatible *metav1.Condition) error {
+	return &crdConflictError{
+		CRDName:              name,
+		Reason:               foreignCRDReason,
+		Message:              "the CRD exists but is neither managed by the cluster-api operator nor declared unmanaged.",
+		CompatibilityReason:  compatible.Reason,
+		CompatibilityMessage: compatible.Message,
+		Remediation:          fmt.Sprintf("Declare %q in ClusterAPI/cluster.spec.unmanagedCustomResourceDefinitions and resolve any compatibility errors above. The unmanaged declaration cannot be removed once added.", name),
+	}
+}
+
+// storedVersionConflict is reached only after ownership establishes that the
+// installer writes this CRD. The remediation deliberately requires object
+// migration before clearing status.storedVersions; clearing it first risks data
+// that remains stored using the old storage format.
+func storedVersionConflict(requirement *openshiftapiextensionsv1.CompatibilityRequirement, live *apiextensionsv1.CustomResourceDefinition, name string, compatible *metav1.Condition) error {
+	target, err := requirementCRD(requirement)
+	if err != nil {
+		return fmt.Errorf("decoding target CRD for %s: %w", name, err)
+	}
+
+	storedVersions := missingFromTargetVersions(live, target)
+	if len(storedVersions) == 0 {
+		return nil
+	}
+
+	targetVersions := sets.New[string]()
+	for _, version := range target.Spec.Versions {
+		targetVersions.Insert(version.Name)
+	}
+
+	message := fmt.Sprintf(
+		"status.storedVersions %s are absent from the target CRD spec.versions; the installer cannot apply the target CRD until they are removed.",
+		strings.Join(storedVersions, ", "),
+	)
+	if storageVersion := liveStorageVersion(live); !targetVersions.Has(storageVersion) {
+		message += fmt.Sprintf(
+			" The live storage version %s is also absent from the target CRD; set storage to a version the target declares before migrating.",
+			storageVersion,
+		)
+	}
+
+	versionList := strings.Join(storedVersions, ", ")
+
+	return &crdConflictError{
+		CRDName:              name,
+		Reason:               storedVersionsReason,
+		Message:              message,
+		CompatibilityReason:  compatible.Reason,
+		CompatibilityMessage: compatible.Message,
+		Remediation: fmt.Sprintf(
+			"1. Check %s metadata.managedFields to find the component that added these versions and stop it from changing the CRD. 2. If the live storage version is absent from the target, set storage to a version the target declares. 3. Migrate stored objects by rewriting every object of this kind (for example, a no-op update or a StorageVersionMigration). 4. Remove [%s] from status.storedVersions through the status subresource. Do not remove status.storedVersions entries before migration.",
+			name, versionList,
+		),
+	}
 }
 
 // adoptableByInstaller reports whether the target payload's manifest declares

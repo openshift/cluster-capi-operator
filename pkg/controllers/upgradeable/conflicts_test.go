@@ -155,6 +155,113 @@ var _ = Describe("CRD conflict diagnostics", func() {
 		Entry("absent managed CRD can be installed", ownershipManaged, false, metav1.ConditionFalse, crdConflictReason(""), ""),
 	)
 
+	storedVersionFixture := func(storageVersion string) (*openshiftapiextensionsv1.CompatibilityRequirement, *apiextensionsv1.CustomResourceDefinition) {
+		GinkgoHelper()
+
+		gvk := schema.GroupVersionKind{Group: "conflicts.example.com", Version: "v1beta1", Kind: "Widget"}
+		requirement := newRequirement(test.GenerateCRD(gvk), metav1.ConditionTrue)
+		live := test.GenerateCRD(gvk, "v1alpha9")
+		live.Labels = map[string]string{revisiongenerator.ManagedLabelKey: "core"}
+		live.Status.StoredVersions = []string{"v1beta1", "v1alpha9"}
+
+		for index := range live.Spec.Versions {
+			live.Spec.Versions[index].Storage = live.Spec.Versions[index].Name == storageVersion
+		}
+
+		return requirement, live
+	}
+
+	It("should report a managed stored-version mismatch when an extra version is live storage", func() {
+		requirement, live := storedVersionFixture("v1alpha9")
+		reader := fake.NewClientBuilder().WithScheme(assessmentClient.Scheme()).WithObjects(live).Build()
+		r := &UpgradeableController{Client: reader}
+
+		err := r.requirementConflicts(ctx, requirement, sets.New[string]())
+
+		var conflict *crdConflictError
+		Expect(errors.As(err, &conflict)).To(BeTrue())
+		Expect(conflict).To(SatisfyAll(
+			HaveField("CRDName", Equal(live.Name)),
+			HaveField("Reason", Equal(storedVersionsReason)),
+			HaveField("Message", ContainSubstring("v1alpha9")),
+			HaveField("Message", ContainSubstring("the installer cannot apply the target CRD until they are removed")),
+			HaveField("Message", ContainSubstring("The live storage version v1alpha9 is also absent from the target CRD")),
+			HaveField("Remediation", ContainSubstring("metadata.managedFields")),
+			HaveField("Remediation", ContainSubstring("before migration")),
+		))
+	})
+
+	It("should report a managed stored-version mismatch without a storage-version warning for a leftover version", func() {
+		requirement, live := storedVersionFixture("v1beta1")
+		reader := fake.NewClientBuilder().WithScheme(assessmentClient.Scheme()).WithObjects(live).Build()
+		r := &UpgradeableController{Client: reader}
+
+		err := r.requirementConflicts(ctx, requirement, sets.New[string]())
+
+		var conflict *crdConflictError
+		Expect(errors.As(err, &conflict)).To(BeTrue())
+		Expect(conflict).To(SatisfyAll(
+			HaveField("Reason", Equal(storedVersionsReason)),
+			HaveField("Message", ContainSubstring("v1alpha9")),
+			HaveField("Message", Not(ContainSubstring("live storage version"))),
+		))
+	})
+
+	It("should report a stored-version mismatch for a CRD the target payload adopts", func() {
+		requirement, live := storedVersionFixture("v1beta1")
+		requirement.Annotations = map[string]string{revisiongenerator.AdoptExistingAnnotation: revisiongenerator.AdoptExistingAlways}
+		live.Labels = nil
+		reader := fake.NewClientBuilder().WithScheme(assessmentClient.Scheme()).WithObjects(live).Build()
+		r := &UpgradeableController{Client: reader}
+
+		err := r.requirementConflicts(ctx, requirement, sets.New[string]())
+
+		var conflict *crdConflictError
+		Expect(errors.As(err, &conflict)).To(BeTrue())
+		Expect(conflict).To(SatisfyAll(
+			HaveField("Reason", Equal(storedVersionsReason)),
+			HaveField("Message", ContainSubstring("v1alpha9")),
+		))
+	})
+
+	It("should report a foreign CRD ownership conflict before checking stored versions", func() {
+		requirement, live := storedVersionFixture("v1beta1")
+		live.Labels = nil
+		reader := fake.NewClientBuilder().WithScheme(assessmentClient.Scheme()).WithObjects(live).Build()
+		r := &UpgradeableController{Client: reader}
+
+		err := r.requirementConflicts(ctx, requirement, sets.New[string]())
+
+		var conflict *crdConflictError
+		Expect(errors.As(err, &conflict)).To(BeTrue())
+		Expect(conflict).To(SatisfyAll(
+			HaveField("Reason", Equal(foreignCRDReason)),
+			HaveField("Message", ContainSubstring("neither managed by the cluster-api operator nor declared unmanaged")),
+		))
+	})
+
+	It("should ignore a stale stored version for an adopted CRD declared unmanaged", func() {
+		requirement, live := storedVersionFixture("v1beta1")
+		requirement.Annotations = map[string]string{revisiongenerator.AdoptExistingAnnotation: revisiongenerator.AdoptExistingAlways}
+		reader := fake.NewClientBuilder().WithScheme(assessmentClient.Scheme()).WithObjects(live).Build()
+		r := &UpgradeableController{Client: reader}
+
+		Expect(r.requirementConflicts(ctx, requirement, sets.New(live.Name))).NotTo(HaveOccurred())
+	})
+
+	It("should accept stored versions included in the target CRD", func() {
+		target := test.GenerateCRD(schema.GroupVersionKind{Group: "conflicts.example.com", Version: "v1beta1", Kind: "Widget"}, "v1beta2")
+		requirement := newRequirement(target, metav1.ConditionTrue)
+		live := test.GenerateCRD(schema.GroupVersionKind{Group: "conflicts.example.com", Version: "v1beta1", Kind: "Widget"}, "v1beta2")
+		live.Labels = map[string]string{revisiongenerator.ManagedLabelKey: "core"}
+		live.Status.StoredVersions = []string{"v1beta1", "v1beta2"}
+
+		reader := fake.NewClientBuilder().WithScheme(assessmentClient.Scheme()).WithObjects(live).Build()
+		r := &UpgradeableController{Client: reader}
+
+		Expect(r.requirementConflicts(ctx, requirement, sets.New[string]())).NotTo(HaveOccurred())
+	})
+
 	It("should aggregate each conflict reason and remediation in stable CRD order", func() {
 		foreign := test.GenerateCRD(schema.GroupVersionKind{Group: "a.example.com", Version: "v1beta1", Kind: "Widget"})
 		missing := test.GenerateCRD(schema.GroupVersionKind{Group: "z.example.com", Version: "v1beta1", Kind: "Widget"})

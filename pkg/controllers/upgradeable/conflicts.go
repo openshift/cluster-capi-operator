@@ -26,6 +26,7 @@ const (
 	foreignCRDReason               crdConflictReason = "ForeignCRD"
 	unmanagedCRDNotFoundReason     crdConflictReason = "UnmanagedCRDNotFound"
 	unmanagedCRDIncompatibleReason crdConflictReason = "UnmanagedCRDIncompatible"
+	storedVersionsReason           crdConflictReason = "StoredVersions"
 )
 
 type crdConflictError struct {

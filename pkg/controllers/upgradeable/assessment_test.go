@@ -25,6 +25,7 @@ import (
 	"github.com/go-logr/logr"
 	. "github.com/onsi/ginkgo/v2"
 	. "github.com/onsi/gomega"
+	"github.com/onsi/gomega/types"
 	openshiftapiextensionsv1 "github.com/openshift/api/apiextensions/v1"
 	configv1 "github.com/openshift/api/config/v1"
 	operatorv1 "github.com/openshift/api/operator/v1"
@@ -655,10 +656,23 @@ func releaseHold(ctx context.Context, requirement *openshiftapiextensionsv1.Comp
 	Expect(client.IgnoreNotFound(assessmentClient.Update(ctx, held))).To(Succeed())
 }
 
-func expectUpgradeable(ctx context.Context, status configv1.ConditionStatus, reason, message string) {
+func expectUpgradeable(ctx context.Context, status configv1.ConditionStatus, reason, message string, messages ...string) {
 	co := &configv1.ClusterOperator{}
 	Expect(assessmentClient.Get(ctx, client.ObjectKeyFromObject(assessmentOwner), co)).To(Succeed())
-	Expect(co.Status.Conditions).To(ContainElement(SatisfyAll(HaveField("Type", Equal(configv1.OperatorUpgradeable)), HaveField("Status", Equal(status)), HaveField("Reason", Equal(reason)), HaveField("Message", ContainSubstring(message)))))
+
+	messages = append([]string{message}, messages...)
+	matchers := make([]types.GomegaMatcher, 0, 3+len(messages))
+	matchers = append(matchers,
+		HaveField("Type", Equal(configv1.OperatorUpgradeable)),
+		HaveField("Status", Equal(status)),
+		HaveField("Reason", Equal(reason)),
+	)
+
+	for _, additionalMessage := range messages {
+		matchers = append(matchers, HaveField("Message", ContainSubstring(additionalMessage)))
+	}
+
+	Expect(co.Status.Conditions).To(ContainElement(SatisfyAll(matchers...)))
 }
 
 // assessmentFailureDetail is a representative container termination message of a

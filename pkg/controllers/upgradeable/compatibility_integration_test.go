@@ -37,6 +37,7 @@ import (
 	apiextensionsv1 "k8s.io/apiextensions-apiserver/pkg/apis/apiextensions/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/runtime/schema"
+	"k8s.io/apimachinery/pkg/util/sets"
 	ctrl "sigs.k8s.io/controller-runtime"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/yaml"
@@ -72,7 +73,7 @@ var _ = Describe("Upgrade compatibility integration", func() {
 	})
 
 	DescribeTable("should assess served version changes according to CRD management",
-		func(ownership string, currentVersions, targetVersions []string, expectedStatus configv1.ConditionStatus) {
+		func(ownership string, currentVersions, targetVersions []string, expectedStatus configv1.ConditionStatus, expectedExtraMessage string, addStaleStoredVersion bool) {
 			By("Configuring whether the CRD is managed, unmanaged, or foreign")
 
 			// Create a ClusterAPI object to configure the CRD ownership.
@@ -104,6 +105,25 @@ var _ = Describe("Upgrade compatibility integration", func() {
 
 				// Create the current CRD.
 				Expect(assessmentClient.Create(ctx, current)).To(Succeed())
+
+				if addStaleStoredVersion {
+					Eventually(func(g Gomega) {
+						updatedCurrent := &apiextensionsv1.CustomResourceDefinition{}
+						g.Expect(assessmentClient.Get(ctx, client.ObjectKey{Name: current.Name}, updatedCurrent)).To(Succeed())
+
+						staleVersions := sets.New(currentVersions[1:]...)
+						for index := range updatedCurrent.Spec.Versions {
+							if staleVersions.Has(updatedCurrent.Spec.Versions[index].Name) {
+								updatedCurrent.Spec.Versions[index].Served = false
+							}
+						}
+
+						g.Expect(assessmentClient.Update(ctx, updatedCurrent)).To(Succeed())
+
+						updatedCurrent.Status.StoredVersions = append(updatedCurrent.Status.StoredVersions, currentVersions[1:]...)
+						g.Expect(assessmentClient.Status().Update(ctx, updatedCurrent)).To(Succeed())
+					}).Should(Succeed())
+				}
 			}
 
 			By("Offering a next minor release through ClusterVersion status")
@@ -175,7 +195,7 @@ var _ = Describe("Upgrade compatibility integration", func() {
 			}
 
 			// Assert that the upgradeable condition is published to the ClusterVersion object with the expected status, reason, and message.
-			expectUpgradeable(ctx, expectedStatus, reason, message)
+			expectUpgradeable(ctx, expectedStatus, reason, message, expectedExtraMessage)
 		},
 		Entry("should report Upgradeable=True when the target would add a new served version to a CRD that the installer currently manages",
 			"managed",
@@ -184,6 +204,8 @@ var _ = Describe("Upgrade compatibility integration", func() {
 			// expect Upgradeable=True because the CRD is managed and the target would add a new version to it.
 			// This is expected lifecycle behavior for a managed CRD.
 			configv1.ConditionTrue,
+			"",
+			false,
 		),
 		Entry("should report Upgradeable=False when the target would add a new served version to a CRD that is declared unmanaged",
 			"unmanaged",
@@ -193,15 +215,28 @@ var _ = Describe("Upgrade compatibility integration", func() {
 			// This would require manual intervention to add the new version to the CRD
 			// as the cluster-api operator explicitly does not manage unmanage it.
 			configv1.ConditionFalse,
+			"",
+			false,
 		),
-		Entry("should report Upgradeable=True when the target would retire a version from a CRD that is managed by the installer",
+		Entry("should report Upgradeable=True when the target would retire a served version from a CRD that is managed by the installer",
 			"managed",
-			[]string{"v1beta1", "v1beta2"}, // current
-			[]string{"v1beta2"},            // target
-			// expect Upgradeable=True because the CRD is managed
-			// and the target would retire a version from it.
-			// This is expected lifecycle behavior for a managed CRD.
+			[]string{"v1beta2", "v1beta1"}, // current: v1beta2 storage, v1beta1 served
+			[]string{"v1beta2"},            // target: retire served v1beta1
+			// expect Upgradeable=True because retiring a non-storage served version
+			// does not risk persisted API data.
 			configv1.ConditionTrue,
+			"",
+			false,
+		),
+		Entry("should report Upgradeable=False when the target would remove a recorded storage version from a CRD that is managed by the installer",
+			"managed",
+			[]string{"v1beta1", "v1beta2"}, // current: v1beta1 storage
+			[]string{"v1beta2"},            // target: remove recorded v1beta1
+			// expect Upgradeable=False because storage migration must remove
+			// status.storedVersions before the target can be applied.
+			configv1.ConditionFalse,
+			"[StoredVersions]",
+			false,
 		),
 		Entry("should report Upgradeable=True when the target would add a CRD that is currently absent from the cluster (and is not declared unmanaged, meaning it is foreign)",
 			"foreign",
@@ -210,6 +245,8 @@ var _ = Describe("Upgrade compatibility integration", func() {
 			// expect Upgradeable=True because the CRD is absent and foreign,
 			// so not known to the cluster-api operator.
 			configv1.ConditionTrue,
+			"",
+			false,
 		),
 		Entry("should report Upgradeable=False when the target would add a CRD that is currently absent from the cluster (and is declared unmanaged)",
 			"unmanaged",
@@ -219,8 +256,96 @@ var _ = Describe("Upgrade compatibility integration", func() {
 			// and even if it is absent from the cluster
 			// it is not guaranteed to be compatible with the target version.
 			configv1.ConditionFalse,
+			"",
+			false,
+		),
+		Entry("should report Upgradeable=True when an unmanaged CRD has a stale stored version that the target does not declare",
+			"unmanaged",
+			[]string{"v1beta1", "v1alpha9"}, // current
+			[]string{"v1beta1"},             // target
+			// expect Upgradeable=True because the installer does not write the
+			// target definition of an unmanaged CRD.
+			configv1.ConditionTrue,
+			"",
+			true,
 		),
 	)
+
+	It("should detect and recover from a stored version added outside the target payload", func() {
+		By("Installing a managed CRD and assessing its target payload")
+
+		clusterAPI := &operatorv1.ClusterAPI{
+			ObjectMeta: metav1.ObjectMeta{Name: "cluster"},
+			Spec:       &operatorv1.ClusterAPISpec{},
+		}
+		Expect(assessmentClient.Create(ctx, clusterAPI)).To(Succeed())
+
+		gvk := schema.GroupVersionKind{Group: "upgradeable.example.com", Version: "v1beta1", Kind: "Widget"}
+		current := test.GenerateCRD(gvk)
+		current.Labels = map[string]string{revisiongenerator.ManagedLabelKey: "core"}
+		Expect(assessmentClient.Create(ctx, current)).To(Succeed())
+
+		cv := &configv1.ClusterVersion{
+			ObjectMeta: metav1.ObjectMeta{Name: clusterVersionName},
+			Spec:       configv1.ClusterVersionSpec{ClusterID: "11111111-1111-4111-8111-111111111111"},
+		}
+		Expect(assessmentClient.Create(ctx, cv)).To(Succeed())
+		cv.Status.Desired = configv1.Release{Version: "4.16.0", Image: "release:current"}
+		cv.Status.AvailableUpdates = []configv1.Release{{Version: "4.17.0", Image: "release:target"}}
+		Expect(assessmentClient.Status().Update(ctx, cv)).To(Succeed())
+
+		target := test.GenerateCRD(gvk)
+		root := writeCompatibilityImageFixture(target)
+		inputs := assessmentInputs{
+			current:          "4.16.0",
+			target:           "4.17.0",
+			payloadManifest:  filepath.Join(root, "images.yaml"),
+			requirementsRoot: root,
+		}
+		r := &UpgradeableController{Client: assessmentClient, ContainerImage: "operator:current"}
+		driveExtractor(ctx, r, inputs)
+		driveRequirements(ctx, r, inputs)
+
+		requirements := &openshiftapiextensionsv1.CompatibilityRequirementList{}
+		Expect(assessmentClient.List(ctx, requirements, client.MatchingLabels(assessment.AssessmentLabels("4.16.0", "4.17.0")))).To(Succeed())
+
+		checker := crdcompatibility.NewCompatibilityRequirementReconciler(assessmentClient)
+		for index := range requirements.Items {
+			_, err := checker.Reconcile(ctx, ctrl.Request{NamespacedName: client.ObjectKeyFromObject(&requirements.Items[index])})
+			Expect(err).NotTo(HaveOccurred())
+		}
+
+		By("Adding a storage version to the live CRD without changing the target payload")
+
+		Expect(assessmentClient.Get(ctx, client.ObjectKey{Name: current.Name}, current)).To(Succeed())
+
+		v1alpha9 := test.GenerateCRD(schema.GroupVersionKind{Group: gvk.Group, Version: "v1alpha9", Kind: gvk.Kind}).Spec.Versions[0]
+		v1alpha9.Storage = true
+		current.Spec.Versions[0].Storage = false
+		current.Spec.Versions = append(current.Spec.Versions, v1alpha9)
+		Expect(assessmentClient.Update(ctx, current)).To(Succeed())
+
+		Expect(reconcileAssessment(ctx, r)).To(Succeed())
+		expectUpgradeable(ctx, configv1.ConditionFalse, "NotCompatible", crdName, "[StoredVersions]", "v1alpha9")
+
+		By("Restoring target storage and removing the migrated stale version")
+
+		Expect(assessmentClient.Get(ctx, client.ObjectKey{Name: current.Name}, current)).To(Succeed())
+
+		for index := range current.Spec.Versions {
+			current.Spec.Versions[index].Served = current.Spec.Versions[index].Name == "v1beta1"
+			current.Spec.Versions[index].Storage = current.Spec.Versions[index].Name == "v1beta1"
+		}
+
+		Expect(assessmentClient.Update(ctx, current)).To(Succeed())
+
+		Expect(assessmentClient.Get(ctx, client.ObjectKey{Name: current.Name}, current)).To(Succeed())
+		current.Status.StoredVersions = []string{"v1beta1"}
+		Expect(assessmentClient.Status().Update(ctx, current)).To(Succeed())
+
+		Expect(reconcileAssessment(ctx, r)).To(Succeed())
+		expectUpgradeable(ctx, configv1.ConditionTrue, "Compatible", "4.17.0")
+	})
 
 	It("should report Compatible when the target provider images ship no Cluster API manifests", func() {
 		By("Offering a next minor release")
