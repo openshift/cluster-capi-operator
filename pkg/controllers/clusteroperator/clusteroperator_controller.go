@@ -130,7 +130,7 @@ func (r *ClusterOperatorController) aggregatedStatus(currentConditions []configv
 		condition(configv1.OperatorDegraded, configv1.ConditionFalse, operatorstatus.ReasonAsExpected, ""),
 	}
 
-	// Sub-controllers whose Progressing and Degraded conditions are aggregated
+	// Sub-controllers whose Available and Progressing conditions are aggregated
 	subControllers := []operatorstatus.ControllerResultGenerator{
 		installer.ResultGenerator,
 		revision.ResultGenerator,

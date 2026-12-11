@@ -64,9 +64,11 @@ type OperatorConfig struct {
 	MAPINamespace     *string
 	OperatorNamespace *string
 
-	// TLSOptions are the TLS options functions used by the manager.  It
-	// defaults to the cluster-wide TLS profile, but can be overridden on the
-	// command line. Metrics and webhooks will use these.
+	// TLSOptions are the TLS options functions used by the manager. The base
+	// profile is resolved from the cluster TLS configuration by
+	// resolveTLSProfile, taking the APIServer TLS adherence policy into
+	// account, and can be overridden on the command line. Metrics and webhooks
+	// will use these.
 	TLSOptions []func(config *tls.Config)
 
 	managerName string

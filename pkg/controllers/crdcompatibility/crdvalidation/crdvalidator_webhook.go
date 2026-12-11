@@ -59,7 +59,7 @@ type controllerOption func(*builder.Builder) *builder.Builder
 
 // SetupWithManager sets up the controller with the Manager.
 func (v *Validator) SetupWithManager(ctx context.Context, mgr ctrl.Manager, opts ...controllerOption) error {
-	// Create field index for spec.crdRef
+	// Create field index for status.crdName
 	if err := index.AddIndexThreadSafe(ctx, mgr, &apiextensionsv1.CustomResourceDefinition{}, index.FieldCRDByName, index.CRDByName); err != nil {
 		return fmt.Errorf("failed to add index to CompatibilityRequirements: %w", err)
 	}

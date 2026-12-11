@@ -8,9 +8,7 @@ Note: This operator only runs on TechPreview clusters.
 
 # Managed resources
 
-- [CoreProvider](https://github.com/kubernetes-sigs/cluster-api-operator/blob/main/api/v1alpha2/coreprovider_types.go) - an object that represents core Cluster API and is later reconciled by the upstream operator.
-- [InfrastructureProvider](https://github.com/kubernetes-sigs/cluster-api-operator/blob/main/api/v1alpha2/infrastructureprovider_types.go) - an object that represents Cluster API infrastructure provider(AWS, GCP, Azure, etc.) 
-and is later reconciled by the upstream operator.
+- Cluster API provider components - core Cluster API and infrastructure provider (AWS, GCP, Azure, etc.) manifests, read from the provider images listed in the `capi-installer-images` ConfigMap and applied by the [revision installer](docs/controllers/revision-installer.md). Images referenced by older revisions are also used while those revisions remain in `ClusterAPI` status, for example during an upgrade, even when the ConfigMap no longer lists them. Older revisions are removed from the status once the newest revision has been fully applied.
 - [Cluster](https://cluster-api.sigs.k8s.io/developer/architecture/controllers/cluster.html) - CAPI Cluster CR that
 represents current cluster, it is treated as management and workload cluster at the same time.
 - [InfrastructureCluster](https://cluster-api.sigs.k8s.io/developer/providers/cluster-infrastructure.html) - CAPI Infrastructure Cluster CR that represents the infrastructure cluster.
@@ -26,6 +24,7 @@ Controllers design can be found here:
 - [Secret sync Controller](docs/controllers/secretsync.md)
 - [CRD Compatibility Checker Operator](docs/controllers/crd-compatibility-checker-operator.md)
 - [Revision installer](docs/controllers/revision-installer.md)
+- [Upgradeable Controller](docs/controllers/upgradeable.md)
 
 ## New infrastructure provider onboarding
 
@@ -66,8 +65,10 @@ make build && ./bin/capi-controllers
 ## Unit tests
 
 ```sh
-make test
+make unit
 ```
+
+`make test` runs both the verification checks (`make verify`) and the unit tests (`make unit`).
 
 ### Enabling technical preview featureset
 

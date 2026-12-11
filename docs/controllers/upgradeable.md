@@ -6,9 +6,7 @@
 
 ## Ownership
 
-The upgradeable controller is the sole writer of the `Upgradeable` condition of the `cluster-api` ClusterOperator. The [ClusterOperator controller](clusteroperator.md) retains ownership of the `Available`, `Progressing` and `Degraded` conditions, and aggregates the upgradeable controller's sub-conditions into them like those of any other sub-controller.
-
-The controller always runs. The ClusterOperator controller retains ownership of the `Available`, `Progressing` and `Degraded` conditions, never writes `Upgradeable`, and aggregates the upgradeable controller's sub-conditions into them like those of any other sub-controller.
+The upgradeable controller always runs and is the sole writer of the `Upgradeable` condition of the `cluster-api` ClusterOperator. The [ClusterOperator controller](clusteroperator.md) retains ownership of the `Available`, `Progressing` and `Degraded` conditions, never writes `Upgradeable`, and aggregates the upgradeable controller's sub-conditions into them like those of any other sub-controller.
 
 ## Assessment
 

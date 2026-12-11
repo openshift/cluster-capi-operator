@@ -78,7 +78,7 @@ func fromCAPIMachineToMAPIMachine(capiMachine *clusterv1.Machine, additionalMach
 	// capiMachine.Spec.FailureDomain - Ignore because we use this to populate the providerSpec.
 
 	if capiMachine.Spec.Version != "" {
-		// TODO(OCPCLOUD-2714): We should prevent this using a VAP until and unless we need to support the field.
+		// Not supported in MAPI. Also prevented by the openshift-cluster-api-prevent-setting-of-capi-fields-unsupported-by-mapi VAP.
 		errs = append(errs, field.Invalid(field.NewPath("spec", "version"), capiMachine.Spec.Version, "version is not supported"))
 	}
 
@@ -152,10 +152,10 @@ func convertCAPIMachineStatusToMAPI(capiStatus clusterv1.MachineStatus) (mapiv1b
 	// unused fields from CAPI MachineStatus
 	// - NodeInfo: not present on the MAPI Machine status.
 	// - CertificatesExpiryDate: not present on the MAPI Machine status.
-	// - BootstrapReady: this is derived and not stored directly in MAPI.
-	// - InfrastructureReady: this is derived and not stored directly in MAPI.
+	// - Initialization.BootstrapDataSecretCreated: this is derived and not stored directly in MAPI.
+	// - Initialization.InfrastructureProvisioned: this is derived and not stored directly in MAPI.
 	// - Deletion: not present on the MAPI Machine status.
-	// - V1Beta2: for now we use the V1Beta1 status fields to obtain the status of the MAPI Machine.
+	// - Conditions: for now we use the Deprecated.V1Beta1 status fields to obtain the status of the MAPI Machine.
 
 	return mapiStatus, errs
 }
@@ -193,8 +193,8 @@ func convertCAPIMachineAddressesToMAPI(capiAddresses clusterv1.MachineAddresses)
 // convertCAPIMachinePhaseToMAPI converts CAPI machine phase to MAPI format.
 func convertCAPIMachinePhaseToMAPI(capiPhase string) *string {
 	// Phase is slightly different between MAPI/CAPI.
-	// In CAPI can be one of: Pending;Provisioning;Provisioned;Running;Deleting;Deleted;Failed;Unknown
-	// In MAPI can be one of: Provisioning;Provisioned;Running;Deleting;Failed (missing Pending,Deleted,Unknown)
+	// In CAPI can be one of: Pending;Provisioning;Provisioned;Running;Updating;Deleting;Deleted;Failed;Unknown
+	// In MAPI can be one of: Provisioning;Provisioned;Running;Deleting;Failed (missing Pending,Updating,Deleted,Unknown)
 	switch capiPhase {
 	case "":
 		return nil // Empty is equivalent to nil in MAPI.
@@ -222,7 +222,7 @@ func convertCAPIMachineFailureReasonToMAPIErrorReason(capiDeprecatedStatus *clus
 	return &mapiErrorReason
 }
 
-// convertCAPIMachineFailureMessageToMAPIErrorMessage converts CAPI MachineStatusError to MAPI MachineStatusError.
+// convertCAPIMachineFailureMessageToMAPIErrorMessage converts the CAPI Machine failure message to the MAPI Machine error message.
 func convertCAPIMachineFailureMessageToMAPIErrorMessage(capiDeprecatedStatus *clusterv1.MachineDeprecatedStatus) *string {
 	if capiDeprecatedStatus == nil || capiDeprecatedStatus.V1Beta1 == nil || capiDeprecatedStatus.V1Beta1.FailureMessage == nil {
 		return nil

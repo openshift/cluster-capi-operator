@@ -71,7 +71,7 @@ type structuralSchemaCacheValue struct {
 }
 
 // validator implements the admission.Handler to have a custom Handle function which is able to
-// validate arbitrary objects against CompatibilityRequirements by leveraging unstructured.
+// prune arbitrary objects against CompatibilityRequirements by leveraging unstructured.
 type validator struct {
 	client                client.Reader
 	decoder               admission.Decoder
@@ -81,7 +81,7 @@ type validator struct {
 	structuralSchemaCache     map[structuralSchemaCacheKey]structuralSchemaCacheValue
 }
 
-// NewValidator returns a partially initialized ObjectValidator.
+// NewValidator returns a partially initialized object pruning handler.
 func NewValidator() *validator {
 	return &validator{
 		// This decoder is only used to decode to unstructured and for CompatibilityRequirements.
@@ -92,7 +92,7 @@ func NewValidator() *validator {
 
 type controllerOption func(*builder.Builder) *builder.Builder
 
-// SetupWithManager registers the objectValidator webhook with an manager.
+// SetupWithManager registers the object pruning (mutating) webhook with a manager.
 func (v *validator) SetupWithManager(ctx context.Context, mgr ctrl.Manager, opts ...controllerOption) error {
 	v.client = mgr.GetClient()
 

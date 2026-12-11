@@ -47,8 +47,9 @@ func SetLastTransitionTime(condType mapiv1beta1.ConditionType, conditions []mapi
 
 // SetLastTransitionTimeMetaV1 sets the last transition time of a condition
 // apply configuration. It retains the last transition time of the current
-// condition if it exists and matches new status, reason, and message values.
-// If it does not exist, it sets the last transition time to the current time.
+// condition if it exists and matches new status, reason, and message values,
+// and the new observed generation if one is set. Otherwise, it sets the last
+// transition time to now.
 func SetLastTransitionTimeMetaV1(now metav1.Time, currentConditions []metav1.Condition, conditionAC *metav1applyconfig.ConditionApplyConfiguration) *metav1applyconfig.ConditionApplyConfiguration {
 	if !conditionHasRequiredFields(conditionAC) {
 		panic("conditionAC must set type, status, reason, and message")
@@ -83,7 +84,7 @@ func conditionHasRequiredFields(conditionAC *metav1applyconfig.ConditionApplyCon
 	return conditionAC.Type != nil && conditionAC.Status != nil && conditionAC.Reason != nil && conditionAC.Message != nil
 }
 
-// HasSameState returns true if a condition has the same state as a condition
+// hasSameState returns true if a condition has the same state as a condition
 // apply config; state is defined by the union of following fields: Type,
 // Status.
 func hasSameState(i *mapiv1beta1.Condition, j *machinev1applyconfigs.ConditionApplyConfiguration) bool {

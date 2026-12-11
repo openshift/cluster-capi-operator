@@ -122,11 +122,11 @@ func (r *MachineSyncReconciler) ensureCAPIInfraMachine(ctx context.Context, sour
 	return createdCAPIInfraMachine, nil
 }
 
-// ensureCAPIInfraMachineMetadataUpdated updates the Cluster API Infrastructure machine if changes are detected to the metadata or spec (if possible).
+// ensureCAPIInfraMachineMetadataUpdated updates the Cluster API Infrastructure machine if changes are detected to the metadata.
 func (r *MachineSyncReconciler) ensureCAPIInfraMachineMetadataUpdated(ctx context.Context, mapiMachine *mapiv1beta1.Machine, diff util.DiffResult, updatedOrCreatedCAPIInfraMachine client.Object) (bool, error) {
 	logger := logf.FromContext(ctx)
 
-	// If there are no spec changes, return early.
+	// If there are no metadata changes, return early.
 	if !diff.HasMetadataChanges() {
 		return false, nil
 	}
@@ -290,7 +290,7 @@ func setChangedCAPIInfraMachineStatusFields(platform configv1.PlatformType, exis
 
 		// No need to merge v1beta2 conditions because they don't exist for AWSMachine's.
 
-		// Finally overwrite the entire existingCAPIMachine status with the convertedCAPIMachine status.
+		// Finally overwrite the entire existing status with the converted status.
 		existing.Status = converted.Status
 
 		return nil
@@ -309,7 +309,7 @@ func setChangedCAPIInfraMachineStatusFields(platform configv1.PlatformType, exis
 
 		// No need to merge v1beta2 conditions because they don't exist for OpenstackMachine's.
 
-		// Finally overwrite the entire existingCAPIMachine status with the convertedCAPIMachine status.
+		// Finally overwrite the entire existing status with the converted status.
 		existing.Status = converted.Status
 
 		return nil

@@ -94,14 +94,14 @@ var (
 	// errAssertingCAPIAWSMachine is returned when we encounter an issue asserting a client.Object into an AWSMachine.
 	errAssertingCAPIAWSMachine = errors.New("error asserting the Cluster API AWSMachine object")
 
-	// errAssertingCAPIOpenStackMachine is returned when we encounter an issue asserting a client.Object into an OpenStackVSMachine.
+	// errAssertingCAPIOpenStackMachine is returned when we encounter an issue asserting a client.Object into an OpenStackMachine.
 	errAssertingCAPIOpenStackMachine = errors.New("error asserting the Cluster API OpenStackMachine object")
 
-	// errAssertingCAPIBMPowerVSMachine is returned when we encounter an issue asserting a client.Object into an IBMPowerVSMachine.
+	// errAssertingCAPIIBMPowerVSMachine is returned when we encounter an issue asserting a client.Object into an IBMPowerVSMachine.
 	errAssertingCAPIIBMPowerVSMachine = errors.New("error asserting the Cluster API IBMPowerVSMachine object")
 
-	// errCAPIMachineNotFound is returned when the AuthoritativeAPI is set to CAPI on the MAPI machine,
-	// but we can't find the CAPI machine.
+	// errCAPIMachineNotFound is returned when reconcileCAPIMachinetoMAPIMachine is called without a CAPI machine.
+	// When the AuthoritativeAPI is set to CAPI but the CAPI machine is missing, Reconcile syncs the MAPI machine to CAPI instead.
 	//lint:ignore ST1005 Cluster API is a name.
 	//nolint:staticcheck
 	errCAPIMachineNotFound = errors.New("Cluster API machine not found")
@@ -1532,7 +1532,7 @@ func (r *MachineSyncReconciler) applySynchronizedConditionWithPatch(ctx context.
 }
 
 // isTerminalConfigurationError returns true if the provided error is
-// errInvalidClusterInfraReference or errInvalidInfraMachineReference.
+// errInvalidInfraClusterReference or errInvalidInfraMachineReference.
 func isTerminalConfigurationError(err error) bool {
 	if errors.Is(err, errInvalidInfraClusterReference) || errors.Is(err, errInvalidInfraMachineReference) {
 		return true
