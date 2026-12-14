@@ -17,19 +17,26 @@ package infracluster
 
 import (
 	"context"
+	"encoding/json"
+	"errors"
 	"strings"
 
 	. "github.com/onsi/ginkgo/v2"
 	. "github.com/onsi/gomega"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/utils/ptr"
 	awsv1 "sigs.k8s.io/cluster-api-provider-aws/v2/api/v1beta2"
 
+	configv1 "github.com/openshift/api/config/v1"
+	mapiv1 "github.com/openshift/api/machine/v1"
 	mapiv1beta1 "github.com/openshift/api/machine/v1beta1"
 )
 
 type fakeEC2Client struct {
-	subnets     []awsSubnetInfo
-	routeTables []awsRouteTable
+	subnets                []awsSubnetInfo
+	routeTables            []awsRouteTable
+	describeRouteTablesErr error
 }
 
 func (f *fakeEC2Client) DescribeSubnets(_ context.Context, filters []awsEC2Filter) ([]awsSubnetInfo, error) {
@@ -45,6 +52,10 @@ func (f *fakeEC2Client) DescribeSubnets(_ context.Context, filters []awsEC2Filte
 }
 
 func (f *fakeEC2Client) DescribeRouteTables(_ context.Context, _ string) ([]awsRouteTable, error) {
+	if f.describeRouteTablesErr != nil {
+		return nil, f.describeRouteTablesErr
+	}
+
 	matches := make([]awsRouteTable, 0, len(f.routeTables))
 	matches = append(matches, f.routeTables...)
 
@@ -93,26 +104,26 @@ func containsString(values []string, want string) bool {
 
 var _ = Describe("public subnet merge and verification helpers", func() {
 	DescribeTable("mergeVerifiedPublicSubnetsIntoAWSCluster",
-		func(existing awsv1.Subnets, publicSubnetIDs []string, expectChanged bool, expectConflicts []string, expected awsv1.Subnets) {
+		func(existing awsv1.Subnets, publicSubnets []verifiedPublicSubnet, expectChanged bool, expectConflicts []string, expected awsv1.Subnets) {
 			awsCluster := &awsv1.AWSCluster{}
 			awsCluster.Spec.NetworkSpec.Subnets = existing
 
-			result := mergeVerifiedPublicSubnetsIntoAWSCluster(awsCluster, publicSubnetIDs)
+			result := mergeVerifiedPublicSubnetsIntoAWSCluster(awsCluster, publicSubnets)
 
 			Expect(result.Changed).To(Equal(expectChanged), "merge Changed flag should match expectation")
 			Expect(result.Conflicts).To(Equal(expectConflicts), "merge Conflicts should match expectation")
 			Expect(awsCluster.Spec.NetworkSpec.Subnets).To(Equal(expected), "AWSCluster subnets after merge should match expectation")
 		},
-		Entry("adds missing public subnets",
+		Entry("adds missing public subnets with AZ and IPv6 metadata",
 			awsv1.Subnets{},
-			[]string{"subnet-public-a"},
+			[]verifiedPublicSubnet{{ID: "subnet-public-a", AvailabilityZone: "us-east-1a", IsIPv6: true}},
 			true,
 			nil,
-			awsv1.Subnets{{ID: "subnet-public-a", IsPublic: true}},
+			awsv1.Subnets{{ID: "subnet-public-a", AvailabilityZone: "us-east-1a", IsPublic: true, IsIPv6: true}},
 		),
 		Entry("preserves existing private entries as conflicts",
 			awsv1.Subnets{{ID: "subnet-public-a", IsPublic: false}},
-			[]string{"subnet-public-a"},
+			[]verifiedPublicSubnet{{ID: "subnet-public-a"}},
 			false,
 			[]string{"subnet-public-a"},
 			awsv1.Subnets{{ID: "subnet-public-a", IsPublic: false}},
@@ -122,13 +133,13 @@ var _ = Describe("public subnet merge and verification helpers", func() {
 				{ID: "subnet-private-a", IsPublic: false},
 				{ID: "subnet-public-a", IsPublic: true},
 			},
-			[]string{"subnet-public-a", "subnet-public-b"},
+			[]verifiedPublicSubnet{{ID: "subnet-public-a"}, {ID: "subnet-public-b", AvailabilityZone: "us-east-1b"}},
 			true,
 			nil,
 			awsv1.Subnets{
 				{ID: "subnet-private-a", IsPublic: false},
 				{ID: "subnet-public-a", IsPublic: true},
-				{ID: "subnet-public-b", IsPublic: true},
+				{ID: "subnet-public-b", AvailabilityZone: "us-east-1b", IsPublic: true},
 			},
 		),
 	)
@@ -273,5 +284,110 @@ var _ = Describe("public subnet merge and verification helpers", func() {
 			HaveField("ID", Equal("subnet-public-a")),
 			HaveField("ID", Equal("subnet-public-b")),
 		), "filter-only selectors may match multiple AZs")
+	})
+
+	It("should accept multiple subnets in the same VPC when discovering trusted VPC IDs", func() {
+		ec2Client := &fakeEC2Client{
+			subnets: []awsSubnetInfo{{
+				ID:               "subnet-control-a",
+				VPCID:            "vpc-trusted",
+				AvailabilityZone: "us-east-1a",
+				Tags:             map[string]string{"Name": "control-plane"},
+			}, {
+				ID:               "subnet-control-b",
+				VPCID:            "vpc-trusted",
+				AvailabilityZone: "us-east-1a",
+				Tags:             map[string]string{"Name": "control-plane"},
+			}},
+		}
+
+		vpcIDs, err := resolveSelectorVPCIds(context.Background(), ec2Client, awsSubnetSelector{
+			Filters: []awsEC2Filter{{Name: "tag:Name", Values: []string{"control-plane"}}},
+		})
+		Expect(err).NotTo(HaveOccurred(), "same-VPC multi-subnet matches should be accepted for VPC discovery")
+		Expect(vpcIDs.UnsortedList()).To(ConsistOf("vpc-trusted"), "expected a single trusted VPC")
+	})
+
+	It("should reject subnet selector matches that span multiple VPCs", func() {
+		ec2Client := &fakeEC2Client{
+			subnets: []awsSubnetInfo{{
+				ID:    "subnet-a",
+				VPCID: "vpc-a",
+				Tags:  map[string]string{"Name": "shared-name"},
+			}, {
+				ID:    "subnet-b",
+				VPCID: "vpc-b",
+				Tags:  map[string]string{"Name": "shared-name"},
+			}},
+		}
+
+		_, err := resolveSelectorVPCIds(context.Background(), ec2Client, awsSubnetSelector{
+			Filters: []awsEC2Filter{{Name: "tag:Name", Values: []string{"shared-name"}}},
+		})
+		Expect(err).To(MatchError(errAWSTrustedVPCAmbiguous), "multi-VPC matches must fail VPC discovery")
+	})
+
+	It("should attach a shared failure to every public subnet request", func() {
+		sharedErr := errors.New("describe route tables failed")
+		requests := []publicSubnetRequest{
+			{Selector: awsSubnetSelector{ID: "subnet-a"}},
+			{Selector: awsSubnetSelector{ID: "subnet-b"}},
+		}
+
+		unresolved := unresolvedRequestsWithError(requests, sharedErr)
+		Expect(unresolved).To(HaveLen(2), "shared failures should annotate every request")
+		Expect(unresolved[0].Err).To(MatchError(sharedErr), "first request should carry the shared error")
+		Expect(unresolved[1].Err).To(MatchError(sharedErr), "second request should carry the shared error")
+	})
+
+	It("should collect CPMS subnet selectors from AWS failure domains when the template omits subnet", func() {
+		providerSpecRaw, err := json.Marshal(&mapiv1beta1.AWSMachineProviderConfig{
+			LoadBalancers: []mapiv1beta1.LoadBalancerReference{{Name: "cluster-int"}},
+		})
+		Expect(err).NotTo(HaveOccurred(), "failed to marshal AWS providerSpec for CPMS test setup")
+
+		cpms := &mapiv1.ControlPlaneMachineSet{
+			ObjectMeta: metav1.ObjectMeta{Name: "cluster"},
+			Spec: mapiv1.ControlPlaneMachineSetSpec{
+				Template: mapiv1.ControlPlaneMachineSetTemplate{
+					OpenShiftMachineV1Beta1Machine: &mapiv1.OpenShiftMachineV1Beta1MachineTemplate{
+						FailureDomains: &mapiv1.FailureDomains{
+							Platform: configv1.AWSPlatformType,
+							AWS: &[]mapiv1.AWSFailureDomain{{
+								Placement: mapiv1.AWSFailureDomainPlacement{AvailabilityZone: "us-east-1a"},
+								Subnet: &mapiv1.AWSResourceReference{
+									Type: mapiv1.AWSIDReferenceType,
+									ID:   ptr.To("subnet-cpms-a"),
+								},
+							}, {
+								Placement: mapiv1.AWSFailureDomainPlacement{AvailabilityZone: "us-east-1b"},
+								Subnet: &mapiv1.AWSResourceReference{
+									Type: mapiv1.AWSFiltersReferenceType,
+									Filters: &[]mapiv1.AWSResourceFilter{{
+										Name:   "tag:Name",
+										Values: []string{"control-plane-subnet-b"},
+									}},
+								},
+							}},
+						},
+						Spec: mapiv1beta1.MachineSpec{
+							ProviderSpec: mapiv1beta1.ProviderSpec{
+								Value: &runtime.RawExtension{Raw: providerSpecRaw},
+							},
+						},
+					},
+				},
+			},
+		}
+
+		selectors, err := subnetSelectorsFromCPMS(cpms)
+		Expect(err).NotTo(HaveOccurred(), "failed to collect CPMS subnet selectors")
+		Expect(selectors).To(ConsistOf(
+			awsSubnetSelector{ID: "subnet-cpms-a", AvailabilityZone: "us-east-1a"},
+			awsSubnetSelector{
+				AvailabilityZone: "us-east-1b",
+				Filters:          []awsEC2Filter{{Name: "tag:Name", Values: []string{"control-plane-subnet-b"}}},
+			},
+		), "expected failure-domain subnet selectors when template omits subnet")
 	})
 })

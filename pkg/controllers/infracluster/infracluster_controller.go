@@ -110,7 +110,28 @@ func (r *InfraClusterController) reconcile(ctx context.Context, log logr.Logger)
 		return ResultGenerator.Error(err)
 	}
 
+	// AWS public-subnet sync is best-effort relative to readiness: requeue on failure
+	// without marking the InfraCluster ensure path as failed.
+	if err := r.ensureManagedAWSClusterPublicSubnets(ctx, log, infraCluster); err != nil {
+		log.Error(err, "Failed to ensure AWSCluster public subnets; requeueing")
+
+		return ResultGenerator.Success().WithRequeueAfter(awsPublicSubnetRequeueAfter)
+	}
+
 	return ResultGenerator.Success()
+}
+
+func (r *InfraClusterController) ensureManagedAWSClusterPublicSubnets(ctx context.Context, log logr.Logger, infraCluster client.Object) error {
+	if r.Platform != configv1.AWSPlatformType {
+		return nil
+	}
+
+	awsCluster, ok := infraCluster.(*awsv1.AWSCluster)
+	if !ok || awsCluster == nil {
+		return nil
+	}
+
+	return r.ensureAWSClusterPublicSubnets(ctx, log, awsCluster)
 }
 
 // reconcileInfraCluster reconciles the InfraCluster object.

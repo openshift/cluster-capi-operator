@@ -60,10 +60,8 @@ func (r *InfraClusterController) ensureAWSCluster(ctx context.Context, log logr.
 	if err := r.Get(ctx, client.ObjectKeyFromObject(awsCluster), awsCluster); err != nil && !cerrors.IsNotFound(err) {
 		return nil, fmt.Errorf("failed to get InfraCluster: %w", err)
 	} else if err == nil {
-		if err := r.ensureAWSClusterPublicSubnets(ctx, log, awsCluster); err != nil {
-			return nil, fmt.Errorf("failed to ensure AWSCluster public subnets: %w", err)
-		}
-
+		// Public subnet sync runs after readiness in reconcile so failures can requeue
+		// without blocking AWSCluster Ready.
 		return awsCluster, nil
 	}
 
@@ -106,10 +104,6 @@ func (r *InfraClusterController) ensureAWSCluster(ctx context.Context, log logr.
 	}
 
 	log.Info("AWSCluster successfully created")
-
-	if subnetErr != nil {
-		return awsCluster, fmt.Errorf("failed to ensure AWSCluster public subnets: %w", subnetErr)
-	}
 
 	return awsCluster, nil
 }

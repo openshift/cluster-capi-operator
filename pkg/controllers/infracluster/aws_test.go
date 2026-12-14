@@ -86,13 +86,25 @@ var _ = Describe("AWSCluster public subnet sync", func() {
 		Expect(cl.Create(ctx, awsCluster)).To(Succeed(), "failed to create AWSCluster")
 		mustPatchAWSInfraClusterReadiness(awsCluster.DeepCopy(), true)
 
-		// Ensure CPMS exists so reconciles that recreate AWSCluster can succeed if needed.
-		// Default AWS provider spec subnet filter tag:Name=aws-subnet-12345678 is used for VPC discovery.
-		machineTemplateBuilder := mapiv1resourcebuilder.OpenShiftMachineV1Beta1Template().WithProviderSpecBuilder(
-			mapiv1beta1resourcebuilder.AWSProviderSpec().WithLoadBalancers([]mapiv1beta1.LoadBalancerReference{
-				{Name: ocpInfraName + "-int", Type: mapiv1beta1.NetworkLoadBalancerType},
-			}),
-		)
+		// CPMS template omits subnet; AWS failure domains supply it (common OpenShift shape).
+		machineTemplateBuilder := mapiv1resourcebuilder.OpenShiftMachineV1Beta1Template().
+			WithProviderSpecBuilder(
+				mapiv1beta1resourcebuilder.AWSProviderSpec().
+					WithSubnet(mapiv1beta1.AWSResourceReference{}).
+					WithLoadBalancers([]mapiv1beta1.LoadBalancerReference{
+						{Name: ocpInfraName + "-int", Type: mapiv1beta1.NetworkLoadBalancerType},
+					}),
+			).
+			WithFailureDomainsBuilder(
+				mapiv1resourcebuilder.AWSFailureDomains().WithFailureDomainBuilders(
+					mapiv1resourcebuilder.AWSFailureDomain().
+						WithAvailabilityZone("us-east-1a").
+						WithSubnet(mapiv1.AWSResourceReference{
+							Type: mapiv1.AWSIDReferenceType,
+							ID:   ptr.To(controlPlaneSubnetID),
+						}),
+				),
+			)
 		cpms := mapiv1resourcebuilder.ControlPlaneMachineSet().
 			WithNamespace(mapiNamespace.Name).
 			WithName("cluster").
