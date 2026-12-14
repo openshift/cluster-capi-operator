@@ -92,13 +92,9 @@ func (r *InfraClusterController) ensureAWSCluster(ctx context.Context, log logr.
 		return nil, fmt.Errorf("failed to get AWSCluster: %w", err)
 	}
 
-	// Best-effort: attach verified public subnets before create when EC2 is available.
-	// Failures must not block AWSCluster creation or readiness; retry on later reconciles.
-	subnetErr := r.ensureAWSClusterPublicSubnets(ctx, log, awsCluster)
-	if subnetErr != nil {
-		log.Error(subnetErr, "Failed to ensure AWSCluster public subnets before create; continuing with base AWSCluster")
-	}
-
+	// Verified public subnets are attached by the post-readiness sync in Reconcile, not here.
+	// Calling EC2 before Create would let a slow or unresponsive EC2 endpoint delay AWSCluster
+	// creation and readiness, which must never be blocked on subnet verification.
 	if err := r.Create(ctx, awsCluster); err != nil {
 		return nil, fmt.Errorf("failed to create AWSCluster: %w", err)
 	}

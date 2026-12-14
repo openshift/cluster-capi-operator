@@ -445,6 +445,13 @@ func startManager(mgrCtx context.Context, mgrDone chan struct{}, ocpInfra *confi
 }
 
 func stopManager(mgrCancel context.CancelFunc, mgrDone chan struct{}) {
+	// Guard against a BeforeEach that failed before the manager was started: mgrCancel is still
+	// nil and mgrDone was never closed, so calling cancel or waiting would panic or block and
+	// prevent resource cleanup in AfterEach.
+	if mgrCancel == nil {
+		return
+	}
+
 	By("Stopping the manager")
 	mgrCancel()
 	// Wait for the mgrDone to be closed, which will happen once the mgr has stopped

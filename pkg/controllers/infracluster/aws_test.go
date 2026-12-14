@@ -161,10 +161,19 @@ var _ = Describe("AWSCluster public subnet sync", func() {
 	})
 
 	AfterEach(func() {
+		// Teardown must survive a BeforeEach that failed before every handle was initialized:
+		// stopManager is nil-safe and the namespace cleanups are skipped when their namespace
+		// was never created, so cleanup of whatever was created still runs.
 		stopManager(mgrCancel, mgrDone)
 		testutils.CleanupResources(Default, ctx, cfg, cl, "", &configv1.ClusterOperator{})
-		testutils.CleanupResources(Default, ctx, cfg, cl, capiNamespace.Name, &awsv1.AWSCluster{}, &awsv1.AWSMachineTemplate{}, &corev1.Event{})
-		testutils.CleanupResources(Default, ctx, cfg, cl, mapiNamespace.Name, &mapiv1beta1.Machine{}, &mapiv1beta1.MachineSet{}, &mapiv1.ControlPlaneMachineSet{}, &corev1.Event{})
+
+		if capiNamespace != nil {
+			testutils.CleanupResources(Default, ctx, cfg, cl, capiNamespace.Name, &awsv1.AWSCluster{}, &awsv1.AWSMachineTemplate{}, &corev1.Event{})
+		}
+
+		if mapiNamespace != nil {
+			testutils.CleanupResources(Default, ctx, cfg, cl, mapiNamespace.Name, &mapiv1beta1.Machine{}, &mapiv1beta1.MachineSet{}, &mapiv1.ControlPlaneMachineSet{}, &corev1.Event{})
+		}
 	})
 
 	Context("when a Machine API machineset requests publicIp with an explicit subnet ID", func() {

@@ -195,6 +195,29 @@ var _ = Describe("public subnet merge and verification helpers", func() {
 		),
 	)
 
+	It("should skip CNI/secondary-tagged subnets when recording verified public candidates", func() {
+		routeTables := []awsRouteTable{{
+			ID:        "rtb-public",
+			SubnetIDs: []string{"subnet-public", "subnet-secondary"},
+			Routes:    []awsRoute{{DestinationCIDR: "0.0.0.0/0", GatewayID: "igw-123", State: "active"}},
+		}}
+		candidates := []awsSubnetInfo{
+			{ID: "subnet-public", AvailabilityZone: "us-east-1a"},
+			{
+				ID:               "subnet-secondary",
+				AvailabilityZone: "us-east-1a",
+				Tags:             map[string]string{awsv1.NameAWSSubnetAssociation: awsv1.SecondarySubnetTagValue},
+			},
+		}
+
+		verifiedByID := map[string]verifiedPublicSubnet{}
+		matched := recordVerifiedPublicCandidates(verifiedByID, routeTables, candidates)
+
+		Expect(matched).To(BeTrue(), "a non-secondary public subnet should count as a match")
+		Expect(verifiedByID).To(HaveKey("subnet-public"), "ordinary public subnet should be recorded")
+		Expect(verifiedByID).NotTo(HaveKey("subnet-secondary"), "CNI/secondary-tagged subnet must be skipped")
+	})
+
 	It("should build an ID selector from a Machine API provider spec with publicIP", func() {
 		idSelector := selectorFromMAPIProviderSpec(&mapiv1beta1.AWSMachineProviderConfig{
 			PublicIP: ptr.To(true),
@@ -380,8 +403,9 @@ var _ = Describe("public subnet merge and verification helpers", func() {
 			},
 		}
 
-		selectors, err := subnetSelectorsFromCPMS(cpms)
+		selectors, unsupported, err := subnetSelectorsFromCPMS(cpms)
 		Expect(err).NotTo(HaveOccurred(), "failed to collect CPMS subnet selectors")
+		Expect(unsupported).To(BeEmpty(), "convertible failure-domain subnets should not be reported as unsupported")
 		Expect(selectors).To(ConsistOf(
 			awsSubnetSelector{ID: "subnet-cpms-a", AvailabilityZone: "us-east-1a"},
 			awsSubnetSelector{
@@ -389,5 +413,87 @@ var _ = Describe("public subnet merge and verification helpers", func() {
 				Filters:          []awsEC2Filter{{Name: "tag:Name", Values: []string{"control-plane-subnet-b"}}},
 			},
 		), "expected failure-domain subnet selectors when template omits subnet")
+	})
+
+	It("should inherit the template subnet for failure domains that omit a subnet override", func() {
+		providerSpecRaw, err := json.Marshal(&mapiv1beta1.AWSMachineProviderConfig{
+			Subnet: mapiv1beta1.AWSResourceReference{
+				Filters: []mapiv1beta1.Filter{{Name: "tag:Name", Values: []string{"cluster-control-plane"}}},
+			},
+		})
+		Expect(err).NotTo(HaveOccurred(), "failed to marshal AWS providerSpec for CPMS inheritance test setup")
+
+		cpms := &mapiv1.ControlPlaneMachineSet{
+			ObjectMeta: metav1.ObjectMeta{Name: "cluster"},
+			Spec: mapiv1.ControlPlaneMachineSetSpec{
+				Template: mapiv1.ControlPlaneMachineSetTemplate{
+					OpenShiftMachineV1Beta1Machine: &mapiv1.OpenShiftMachineV1Beta1MachineTemplate{
+						FailureDomains: &mapiv1.FailureDomains{
+							Platform: configv1.AWSPlatformType,
+							AWS: &[]mapiv1.AWSFailureDomain{{
+								Placement: mapiv1.AWSFailureDomainPlacement{AvailabilityZone: "us-east-1a"},
+								Subnet: &mapiv1.AWSResourceReference{
+									Type: mapiv1.AWSIDReferenceType,
+									ID:   ptr.To("subnet-cpms-a"),
+								},
+							}, {
+								Placement: mapiv1.AWSFailureDomainPlacement{AvailabilityZone: "us-east-1b"},
+							}},
+						},
+						Spec: mapiv1beta1.MachineSpec{
+							ProviderSpec: mapiv1beta1.ProviderSpec{
+								Value: &runtime.RawExtension{Raw: providerSpecRaw},
+							},
+						},
+					},
+				},
+			},
+		}
+
+		selectors, unsupported, err := subnetSelectorsFromCPMS(cpms)
+		Expect(err).NotTo(HaveOccurred(), "failed to collect CPMS subnet selectors")
+		Expect(unsupported).To(BeEmpty(), "omitting a subnet override should not be reported as unsupported")
+		Expect(selectors).To(ConsistOf(
+			awsSubnetSelector{ID: "subnet-cpms-a", AvailabilityZone: "us-east-1a"},
+			awsSubnetSelector{
+				AvailabilityZone: "us-east-1b",
+				Filters:          []awsEC2Filter{{Name: "tag:Name", Values: []string{"cluster-control-plane"}}},
+			},
+		), "domain omitting a subnet should inherit the template subnet scoped to its availability zone")
+	})
+
+	It("should report ARN failure-domain subnets as unsupported instead of dropping them", func() {
+		cpms := &mapiv1.ControlPlaneMachineSet{
+			ObjectMeta: metav1.ObjectMeta{Name: "cluster"},
+			Spec: mapiv1.ControlPlaneMachineSetSpec{
+				Template: mapiv1.ControlPlaneMachineSetTemplate{
+					OpenShiftMachineV1Beta1Machine: &mapiv1.OpenShiftMachineV1Beta1MachineTemplate{
+						FailureDomains: &mapiv1.FailureDomains{
+							Platform: configv1.AWSPlatformType,
+							AWS: &[]mapiv1.AWSFailureDomain{{
+								Placement: mapiv1.AWSFailureDomainPlacement{AvailabilityZone: "us-east-1a"},
+								Subnet: &mapiv1.AWSResourceReference{
+									Type: mapiv1.AWSIDReferenceType,
+									ID:   ptr.To("subnet-cpms-a"),
+								},
+							}, {
+								Placement: mapiv1.AWSFailureDomainPlacement{AvailabilityZone: "us-east-1b"},
+								Subnet: &mapiv1.AWSResourceReference{
+									Type: mapiv1.AWSARNReferenceType,
+									ARN:  ptr.To("arn:aws:ec2:us-east-1:123456789012:subnet/subnet-arn-b"),
+								},
+							}},
+						},
+					},
+				},
+			},
+		}
+
+		selectors, unsupported, err := subnetSelectorsFromCPMS(cpms)
+		Expect(err).NotTo(HaveOccurred(), "failed to collect CPMS subnet selectors")
+		Expect(selectors).To(ConsistOf(
+			awsSubnetSelector{ID: "subnet-cpms-a", AvailabilityZone: "us-east-1a"},
+		), "convertible failure-domain subnets should still be collected")
+		Expect(unsupported).To(ConsistOf(ContainSubstring("us-east-1b")), "ARN failure-domain subnets must be reported as unsupported")
 	})
 })
