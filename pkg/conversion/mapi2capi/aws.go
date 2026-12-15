@@ -620,7 +620,7 @@ func convertMetadataServiceOptionstoCAPI(fldPath *field.Path, metad mapiv1beta1.
 	case mapiv1beta1.MetadataServiceAuthenticationRequired:
 		httpTokens = awsv1.HTTPTokensStateRequired
 	case "":
-		httpTokens = awsv1.HTTPTokensStateOptional // TODO(docs): CAPA defaults to optional (in the openAPI spec validation) if the field is empty, lossy translation to document.
+		httpTokens = awsv1.HTTPTokensStateOptional // TODO(product-docs): CAPA defaults to optional (in the openAPI spec validation) if the field is empty, lossy translation to document.
 	default:
 		return &awsv1.InstanceMetadataOptions{}, field.Invalid(fldPath.Child("authentication"), metad.Authentication, "unsupported authentication value")
 	}
@@ -630,7 +630,7 @@ func convertMetadataServiceOptionstoCAPI(fldPath *field.Path, metad mapiv1beta1.
 		HTTPProtocolIPv6:        awsv1.InstanceMetadataEndpointStateDisabled, // not present in MAPI, fallback to CAPI default.
 		InstanceMetadataTags:    awsv1.InstanceMetadataEndpointStateDisabled, // not present in MAPI, fallback to CAPI default.
 		HTTPTokens:              httpTokens,
-		HTTPPutResponseHopLimit: 1, // TODO(docs): CAPA defaults to 1 (in the openAPI spec validation) if the field is empty, lossy translation to document.
+		HTTPPutResponseHopLimit: 1, // TODO(product-docs): CAPA defaults to 1 (in the openAPI spec validation) if the field is empty, lossy translation to document.
 	}
 
 	return capiMetadataOpts, nil

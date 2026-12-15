@@ -106,6 +106,8 @@ var (
 	//nolint:staticcheck
 	errCAPIMachineNotFound = errors.New("Cluster API machine not found")
 
+	errInfraMachineNotFound = errors.New("infrastructure machine not found")
+
 	// errPlatformNotSupported is returned when the platform is not supported.
 	errPlatformNotSupported = errors.New("error determining InfraMachine type, platform not supported")
 
@@ -625,6 +627,11 @@ func (r *MachineSyncReconciler) convertMAPIToCAPIMachine(mapiMachine *mapiv1beta
 }
 
 func (r *MachineSyncReconciler) convertCAPIToMAPIMachine(capiMachine *clusterv1.Machine, infraMachine client.Object, infraCluster client.Object) (*mapiv1beta1.Machine, []string, error) {
+	if infraMachine == nil {
+		ref := capiMachine.Spec.InfrastructureRef
+		return nil, nil, fmt.Errorf("%w: %s %s/%s", errInfraMachineNotFound, ref.Kind, capiMachine.Namespace, ref.Name)
+	}
+
 	switch r.Platform {
 	case configv1.AWSPlatformType:
 		awsMachine, ok := infraMachine.(*awsv1.AWSMachine)
