@@ -1,0 +1,315 @@
+# ValidatingAdmissionPolicy for blocking unsupported vSphere fields
+#
+# API Version: v1beta1
+# This policy targets cluster-api-provider-vsphere v1beta1 API.
+# Unsupported v1beta1 virtualization and encryption fields denied below:
+#   - nestedHV
+#   - ftEncryptionMode
+#   - migrateEncryption
+#   - cryptoKeyID
+#   - cryptoProfile
+#
+# Fields Currently Allowed (conversion supports them):
+#   - template, cloneMode, snapshot
+#   - numCPUs, numCoresPerSocket, memoryMiB, diskGiB
+#   - server, datacenter, folder, datastore, resourcePool
+#   - tagIDs, dataDisks
+#   - network.devices[*].networkName
+#   - network.devices[*].gateway4 or gateway6 (one gateway per device)
+#   - network.devices[*].ipAddrs (supports IPv4 and IPv6)
+#   - network.devices[*].nameservers (supports IPv4 and IPv6)
+#   - network.devices[*].addressesFromPools (known in-cluster IPAM pool kinds only)
+#
+# Other unsupported fields denied below include storagePolicyName,
+# hardwareVersion and pciDevices, which also fail conversion.
+#
+# Fields Warned for Future Enhancement (when MAPI support is added):
+#   - network.devices[*].macAddr (low priority - CAPV supports it but not in MAPI yet)
+#
+# See docs/vsphere-field-conversion-support.md for unsupported-field behavior.
+#
+apiVersion: admissionregistration.k8s.io/v1
+kind: ValidatingAdmissionPolicyBinding
+metadata:
+  name: "openshift-cluster-api-unsupported-vsphere-spec-fields"
+spec:
+  policyName: "openshift-cluster-api-unsupported-vsphere-spec-fields"
+  validationActions: [Deny]
+  matchResources:
+    namespaceSelector:
+      matchExpressions:
+      - key: kubernetes.io/metadata.name
+        operator: In
+        values:
+        - openshift-cluster-api
+---
+apiVersion: admissionregistration.k8s.io/v1
+kind: ValidatingAdmissionPolicyBinding
+metadata:
+  name: "openshift-cluster-api-unsupported-vsphere-spec-fields-warning"
+spec:
+  policyName: "openshift-cluster-api-unsupported-vsphere-spec-fields-warning"
+  validationActions: [Warn]
+  matchResources:
+    namespaceSelector:
+      matchExpressions:
+      - key: kubernetes.io/metadata.name
+        operator: In
+        values:
+        - openshift-cluster-api
+---
+apiVersion: admissionregistration.k8s.io/v1
+kind: ValidatingAdmissionPolicy
+metadata:
+  name: "openshift-cluster-api-unsupported-vsphere-spec-fields"
+spec:
+  failurePolicy: Fail
+  matchConstraints:
+    resourceRules:
+    - apiGroups:   ["infrastructure.cluster.x-k8s.io"]
+      apiVersions: ["v1beta1"]
+      operations:  ["CREATE", "UPDATE"]
+      resources:   ["vspheremachines", "vspheremachinetemplates"]
+  matchConditions:
+    - name: validate-only-new-or-changed-specs
+      # v1beta1 defaults powerOffMode to hard, while the v1beta2 storage schema does not.
+      expression: >-
+        request.operation != 'UPDATE' ||
+        !(object.spec == oldObject.spec ||
+          (object.kind == 'VSphereMachine' &&
+           (!has(object.spec.powerOffMode) || object.spec.powerOffMode == 'hard') &&
+           (!has(oldObject.spec.powerOffMode) || oldObject.spec.powerOffMode == 'hard') &&
+           object.spec.all(k, k == 'powerOffMode' || (k in oldObject.spec && object.spec[k] == oldObject.spec[k])) &&
+           oldObject.spec.all(k, k == 'powerOffMode' || k in object.spec)) ||
+          (object.kind == 'VSphereMachineTemplate' &&
+           (!has(object.spec.template.spec.powerOffMode) || object.spec.template.spec.powerOffMode == 'hard') &&
+           (!has(oldObject.spec.template.spec.powerOffMode) || oldObject.spec.template.spec.powerOffMode == 'hard') &&
+           object.spec.all(k, k == 'template' || (k in oldObject.spec && object.spec[k] == oldObject.spec[k])) &&
+           oldObject.spec.all(k, k == 'template' || k in object.spec) &&
+           object.spec.template.all(k, k == 'spec' || (k in oldObject.spec.template && object.spec.template[k] == oldObject.spec.template[k])) &&
+           oldObject.spec.template.all(k, k == 'spec' || k in object.spec.template) &&
+           object.spec.template.spec.all(k, k == 'powerOffMode' || (k in oldObject.spec.template.spec && object.spec.template.spec[k] == oldObject.spec.template.spec[k])) &&
+           oldObject.spec.template.spec.all(k, k == 'powerOffMode' || k in object.spec.template.spec)))
+  variables:
+    - name: machineSpec
+      expression: "object.kind == 'VSphereMachine' ? object.spec : object.spec.template.spec"
+    - name: specPath
+      expression: "object.kind == 'VSphereMachine' ? 'spec' : 'spec.template.spec'"
+  validations:
+    - expression: >-
+        object.kind != 'VSphereMachineTemplate' || !has(object.spec.template.metadata) ||
+        ((!has(object.spec.template.metadata.labels) || object.spec.template.metadata.labels.size() == 0) &&
+         (!has(object.spec.template.metadata.annotations) || object.spec.template.metadata.annotations.size() == 0))
+      message: "spec.template.metadata is not supported with nonempty child labels or annotations"
+
+    - expression: >-
+        !has(variables.machineSpec.network) || !has(variables.machineSpec.network.devices) ||
+        variables.machineSpec.network.devices.size() <= 10
+      messageExpression: "variables.specPath + '.network is not supported with more than 10 devices'"
+
+    - expression: >-
+        !has(variables.machineSpec.tagIDs) || variables.machineSpec.tagIDs.all(tag,
+          tag.matches('^(urn):(vmomi):(InventoryServiceTag):([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}):([^:]+)$'))
+      messageExpression: "variables.specPath + '.tagIDs is not supported: require urn:vmomi:InventoryServiceTag:<UUID>:<name>'"
+
+    - expression: >-
+        has(variables.machineSpec.network) && has(variables.machineSpec.network.devices) &&
+        variables.machineSpec.network.devices.size() >= 1
+      messageExpression: "variables.specPath + '.network is not supported without at least one device'"
+
+    - expression: "!has(variables.machineSpec.tagIDs) || variables.machineSpec.tagIDs.size() <= 10"
+      messageExpression: "variables.specPath + '.tagIDs is not supported: a maximum of 10 tags are allowed'"
+
+    - expression: >-
+        !has(variables.machineSpec.additionalDisksGiB) ||
+        variables.machineSpec.additionalDisksGiB.size() == 0
+      messageExpression: "variables.specPath + '.additionalDisksGiB is not supported: template disk resize semantics cannot be represented by Machine API'"
+
+    - expression: >-
+        !has(variables.machineSpec.dataDisks) || variables.machineSpec.dataDisks.size() <= 29
+      messageExpression: "variables.specPath + '.dataDisks is not supported: data disk count must not exceed 29'"
+
+    - expression: >-
+        !has(variables.machineSpec.folder) || variables.machineSpec.folder == '' ||
+        variables.machineSpec.folder.startsWith('/' +
+          (has(variables.machineSpec.datacenter) ? variables.machineSpec.datacenter : '') + '/vm/')
+      messageExpression: "variables.specPath + '.folder is not supported: require an absolute path under the configured datacenter VM folder'"
+
+    - expression: >-
+        !has(variables.machineSpec.network) ||
+        !has(variables.machineSpec.network.devices) ||
+        variables.machineSpec.network.devices.all(device,
+          (has(device.dhcp4) && device.dhcp4) ==
+          ((!has(device.ipAddrs) || device.ipAddrs.size() == 0) &&
+           (!has(device.addressesFromPools) || device.addressesFromPools.size() == 0)))
+      messageExpression: "variables.specPath + '.network is not supported unless DHCP4 is enabled exactly when neither static addresses nor IPAM pools are configured'"
+
+    - expression: >-
+        !has(variables.machineSpec.dataDisks) ||
+        variables.machineSpec.dataDisks.all(disk,
+          has(disk.name) && disk.name.size() <= 80 && disk.name.matches('^[a-zA-Z0-9]([-_a-zA-Z0-9]*[a-zA-Z0-9])?$') &&
+          has(disk.sizeGiB) && disk.sizeGiB >= 1 && disk.sizeGiB <= 16384)
+      messageExpression: "variables.specPath + '.dataDisks is not supported: use valid disk names and sizes between 1 and 16384 GiB'"
+
+    - expression: "has(variables.machineSpec.cloneMode) && variables.machineSpec.cloneMode in ['fullClone', 'linkedClone']"
+      messageExpression: "variables.specPath + '.cloneMode is not supported when omitted or empty; set fullClone or linkedClone explicitly'"
+
+    - expression: >-
+        !has(variables.machineSpec.network) ||
+        !has(variables.machineSpec.network.devices) ||
+        variables.machineSpec.network.devices.all(device,
+          !has(device.addressesFromPools) || device.addressesFromPools.all(pool,
+            has(pool.apiGroup) && pool.apiGroup == 'ipam.cluster.x-k8s.io' &&
+            has(pool.kind) && pool.kind in ['InClusterIPPool', 'GlobalInClusterIPPool']
+          )
+        )
+      messageExpression: "variables.specPath + '.network is not supported for unknown IPAM group or kind'"
+
+    # Virtualization and encryption settings without Machine API equivalents
+    - expression: "!has(variables.machineSpec.nestedHV)"
+      messageExpression: "variables.specPath + '.nestedHV is not supported'"
+
+    - expression: "!has(variables.machineSpec.ftEncryptionMode) || variables.machineSpec.ftEncryptionMode == ''"
+      messageExpression: "variables.specPath + '.ftEncryptionMode is not supported'"
+
+    - expression: "!has(variables.machineSpec.migrateEncryption) || variables.machineSpec.migrateEncryption == ''"
+      messageExpression: "variables.specPath + '.migrateEncryption is not supported'"
+
+    - expression: "!has(variables.machineSpec.cryptoKeyID) || variables.machineSpec.cryptoKeyID == ''"
+      messageExpression: "variables.specPath + '.cryptoKeyID is not supported'"
+
+    - expression: "!has(variables.machineSpec.cryptoProfile) || variables.machineSpec.cryptoProfile == ''"
+      messageExpression: "variables.specPath + '.cryptoProfile is not supported'"
+
+    - expression: "!has(variables.machineSpec.storagePolicyName) || variables.machineSpec.storagePolicyName == ''"
+      messageExpression: "variables.specPath + '.storagePolicyName is not supported'"
+
+    - expression: "!has(variables.machineSpec.pciDevices) || variables.machineSpec.pciDevices.size() == 0"
+      messageExpression: "variables.specPath + '.pciDevices is not supported'"
+
+    - expression: "!has(variables.machineSpec.hardwareVersion) || variables.machineSpec.hardwareVersion == ''"
+      messageExpression: "variables.specPath + '.hardwareVersion is not supported'"
+
+    # Cluster-level configuration
+    - expression: "!has(variables.machineSpec.thumbprint) || variables.machineSpec.thumbprint == ''"
+      messageExpression: "variables.specPath + '.thumbprint is not supported - TLS validation is handled at cluster level'"
+
+    # CAPI-only runtime configuration
+    - expression: "!has(variables.machineSpec.customVMXKeys) || variables.machineSpec.customVMXKeys.size() == 0"
+      messageExpression: "variables.specPath + '.customVMXKeys is not supported in OpenShift'"
+
+    # Resource management (not implemented in CAPV)
+    - expression: "!has(variables.machineSpec.resources)"
+      messageExpression: "variables.specPath + '.resources is not supported'"
+
+    # Lifecycle management (not in MAPI)
+    - expression: "!has(variables.machineSpec.guestSoftPowerOffTimeout)"
+      messageExpression: "variables.specPath + '.guestSoftPowerOffTimeout is not supported'"
+
+    - expression: "!has(variables.machineSpec.namingStrategy)"
+      messageExpression: "variables.specPath + '.namingStrategy is not supported'"
+
+    # Power off mode - only allow hard or unset
+    - expression: "!has(variables.machineSpec.powerOffMode) || variables.machineSpec.powerOffMode == '' || variables.machineSpec.powerOffMode == 'hard'"
+      messageExpression: "variables.specPath + '.powerOffMode must be \"hard\" or unset - soft power-off is not supported'"
+
+    # Operating system type (not used by CAPV)
+    - expression: "!has(variables.machineSpec.os) || variables.machineSpec.os == ''"
+      messageExpression: "variables.specPath + '.os is not supported'"
+
+    # Network-level fields
+    - expression: "!has(variables.machineSpec.network) || !has(variables.machineSpec.network.routes) || variables.machineSpec.network.routes.size() == 0"
+      messageExpression: "variables.specPath + '.network.routes is not supported'"
+
+    - expression: "!has(variables.machineSpec.network) || !has(variables.machineSpec.network.preferredAPIServerCidr) || variables.machineSpec.network.preferredAPIServerCidr == ''"
+      messageExpression: "variables.specPath + '.network is not supported: preferredAPIServerCidr must be empty'"
+
+    # Network device fields - iterate over all devices and check unsupported fields
+    - expression: >-
+        !has(variables.machineSpec.network) || !has(variables.machineSpec.network.devices) ||
+        variables.machineSpec.network.devices.all(device,
+          !has(device.deviceName) || device.deviceName == ''
+        )
+      messageExpression: "variables.specPath + '.network.devices[*].deviceName is not supported'"
+
+    - expression: >-
+        !has(variables.machineSpec.network) || !has(variables.machineSpec.network.devices) ||
+        variables.machineSpec.network.devices.all(device,
+          !has(device.dhcp6) || !device.dhcp6
+        )
+      messageExpression: "variables.specPath + '.network.devices[*].dhcp6 is not supported'"
+
+    - expression: >-
+        !has(variables.machineSpec.network) || !has(variables.machineSpec.network.devices) ||
+        variables.machineSpec.network.devices.all(device,
+          !has(device.gateway6) || device.gateway6 == '' || !has(device.gateway4) || device.gateway4 == ''
+        )
+      messageExpression: "variables.specPath + '.network is not supported with simultaneous IPv4 and IPv6 gateways'"
+
+    - expression: >-
+        !has(variables.machineSpec.network) || !has(variables.machineSpec.network.devices) ||
+        variables.machineSpec.network.devices.all(device,
+          !has(device.mtu)
+        )
+      messageExpression: "variables.specPath + '.network.devices[*].mtu is not supported'"
+
+    - expression: >-
+        !has(variables.machineSpec.network) || !has(variables.machineSpec.network.devices) ||
+        variables.machineSpec.network.devices.all(device,
+          !has(device.routes) || device.routes.size() == 0
+        )
+      messageExpression: "variables.specPath + '.network.devices[*].routes is not supported'"
+
+    - expression: >-
+        !has(variables.machineSpec.network) || !has(variables.machineSpec.network.devices) ||
+        variables.machineSpec.network.devices.all(device,
+          !has(device.searchDomains) || device.searchDomains.size() == 0
+        )
+      messageExpression: "variables.specPath + '.network.devices[*].searchDomains is not supported'"
+
+    - expression: >-
+        !has(variables.machineSpec.network) || !has(variables.machineSpec.network.devices) ||
+        variables.machineSpec.network.devices.all(device,
+          !has(device.dhcp4Overrides)
+        )
+      messageExpression: "variables.specPath + '.network.devices[*].dhcp4Overrides is not supported'"
+
+    - expression: >-
+        !has(variables.machineSpec.network) || !has(variables.machineSpec.network.devices) ||
+        variables.machineSpec.network.devices.all(device,
+          !has(device.dhcp6Overrides)
+        )
+      messageExpression: "variables.specPath + '.network.devices[*].dhcp6Overrides is not supported'"
+
+    - expression: >-
+        !has(variables.machineSpec.network) || !has(variables.machineSpec.network.devices) ||
+        variables.machineSpec.network.devices.all(device,
+          !has(device.skipIPAllocation) || !device.skipIPAllocation
+        )
+      messageExpression: "variables.specPath + '.network.devices[*].skipIPAllocation is not supported'"
+---
+apiVersion: admissionregistration.k8s.io/v1
+kind: ValidatingAdmissionPolicy
+metadata:
+  name: "openshift-cluster-api-unsupported-vsphere-spec-fields-warning"
+spec:
+  failurePolicy: Fail
+  matchConstraints:
+    resourceRules:
+    - apiGroups:   ["infrastructure.cluster.x-k8s.io"]
+      apiVersions: ["v1beta1"]
+      operations:  ["CREATE", "UPDATE"]
+      resources:   ["vspheremachines", "vspheremachinetemplates"]
+  variables:
+    - name: machineSpec
+      expression: "object.kind == 'VSphereMachine' ? object.spec : object.spec.template.spec"
+    - name: specPath
+      expression: "object.kind == 'VSphereMachine' ? 'spec' : 'spec.template.spec'"
+  validations:
+    # MAC address (not yet supported - future enhancement)
+    - expression: >-
+        !has(variables.machineSpec.network) || !has(variables.machineSpec.network.devices) ||
+        variables.machineSpec.network.devices.all(device,
+          !has(device.macAddr) || device.macAddr == ''
+        )
+      messageExpression: "variables.specPath + '.network.devices[*].macAddr is not yet supported but planned for future release'"

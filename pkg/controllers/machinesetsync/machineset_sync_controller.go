@@ -20,6 +20,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"maps"
 	"slices"
 	"time"
 
@@ -30,6 +31,7 @@ import (
 	"github.com/openshift/cluster-capi-operator/pkg/controllers/machinesync"
 	"github.com/openshift/cluster-capi-operator/pkg/controllers/synccommon"
 	"github.com/openshift/cluster-capi-operator/pkg/conversion/capi2mapi"
+	"github.com/openshift/cluster-capi-operator/pkg/conversion/consts"
 	"github.com/openshift/cluster-capi-operator/pkg/conversion/mapi2capi"
 	"github.com/openshift/cluster-capi-operator/pkg/util"
 	corev1 "k8s.io/api/core/v1"
@@ -48,6 +50,7 @@ import (
 	awsv1 "sigs.k8s.io/cluster-api-provider-aws/v2/api/v1beta2"
 	ibmpowervsv1 "sigs.k8s.io/cluster-api-provider-ibmcloud/api/v1beta2"
 	openstackv1 "sigs.k8s.io/cluster-api-provider-openstack/api/v1beta1"
+	vspherev1 "sigs.k8s.io/cluster-api-provider-vsphere/api/govmomi/v1beta1"
 	clusterv1 "sigs.k8s.io/cluster-api/api/core/v1beta2"
 	"sigs.k8s.io/cluster-api/util/annotations"
 	ctrl "sigs.k8s.io/controller-runtime"
@@ -402,6 +405,12 @@ func filterOutdatedInfraMachineTemplates(infraMachineTemplateList client.ObjectL
 				outdatedTemplates = append(outdatedTemplates, &template)
 			}
 		}
+	case *vspherev1.VSphereMachineTemplateList:
+		for _, template := range list.Items {
+			if template.GetName() != newInfraMachineTemplateName {
+				outdatedTemplates = append(outdatedTemplates, &template)
+			}
+		}
 	default:
 		return nil, fmt.Errorf("%w: got unknown type %T", errUnexpectedInfraMachineTemplateListType, list)
 	}
@@ -619,7 +628,7 @@ func (r *MachineSetSyncReconciler) reconcileCAPIMachineSetToMAPIMachineSet(ctx c
 		r.Recorder.Event(existingMAPIMachineSet, corev1.EventTypeWarning, "ConversionWarning", warning)
 	}
 
-	restoreMAPIFields(existingMAPIMachineSet, convertedMAPIMachineSet)
+	restoreMAPIFields(r.Platform, existingMAPIMachineSet, convertedMAPIMachineSet)
 
 	if err := r.updateMAPIMachineSet(ctx, existingMAPIMachineSet, convertedMAPIMachineSet, sourceCAPIMachineSet); err != nil {
 		return ctrl.Result{}, fmt.Errorf("unable to ensure MAPI machine set: %w", err)
@@ -716,6 +725,20 @@ func (r *MachineSetSyncReconciler) convertCAPIToMAPIMachineSet(capiMachineSet *c
 		return capi2mapi.FromMachineSetAndPowerVSMachineTemplateAndPowerVSCluster( //nolint: wrapcheck
 			capiMachineSet, machineTemplate, cluster,
 		).ToMachineSet()
+	case configv1.VSpherePlatformType:
+		machineTemplate, ok := infraMachineTemplate.(*vspherev1.VSphereMachineTemplate)
+		if !ok {
+			return nil, nil, fmt.Errorf("%w, expected VSphereMachineTemplate, got %T", errUnexpectedInfraMachineTemplateType, infraMachineTemplate)
+		}
+
+		cluster, ok := infraCluster.(*vspherev1.VSphereCluster)
+		if !ok {
+			return nil, nil, fmt.Errorf("%w, expected VSphereCluster, got %T", errUnexpectedInfraClusterType, infraCluster)
+		}
+
+		return capi2mapi.FromMachineSetAndVSphereMachineTemplateAndVSphereCluster( //nolint: wrapcheck
+			capiMachineSet, machineTemplate, cluster,
+		).ToMachineSet()
 	default:
 		return nil, nil, fmt.Errorf("%w: %s", errPlatformNotSupported, r.Platform)
 	}
@@ -730,6 +753,8 @@ func (r *MachineSetSyncReconciler) convertMAPIToCAPIMachineSet(mapiMachineSet *m
 		return mapi2capi.FromOpenStackMachineSetAndInfra(mapiMachineSet, r.Infra).ToMachineSetAndMachineTemplate() //nolint:wrapcheck
 	case configv1.PowerVSPlatformType:
 		return mapi2capi.FromPowerVSMachineSetAndInfra(mapiMachineSet, r.Infra).ToMachineSetAndMachineTemplate() //nolint:wrapcheck
+	case configv1.VSpherePlatformType:
+		return mapi2capi.FromVSphereMachineSetAndInfra(mapiMachineSet, r.Infra).ToMachineSetAndMachineTemplate() //nolint:wrapcheck
 	default:
 		return nil, nil, nil, fmt.Errorf("%w: %s", errPlatformNotSupported, r.Platform)
 	}
@@ -1355,6 +1380,8 @@ func initInfraMachineTemplateListAndInfraClusterListFromProvider(platform config
 		return &openstackv1.OpenStackMachineTemplateList{}, &openstackv1.OpenStackClusterList{}, nil
 	case configv1.PowerVSPlatformType:
 		return &ibmpowervsv1.IBMPowerVSMachineTemplateList{}, &ibmpowervsv1.IBMPowerVSClusterList{}, nil
+	case configv1.VSpherePlatformType:
+		return &vspherev1.VSphereMachineTemplateList{}, &vspherev1.VSphereClusterList{}, nil
 	default:
 		return nil, nil, fmt.Errorf("%w: %s", errPlatformNotSupported, platform)
 	}
@@ -1368,6 +1395,7 @@ func compareCAPIInfraMachineTemplates(platform configv1.PlatformType, infraMachi
 	case configv1.AWSPlatformType:
 	case configv1.OpenStackPlatformType:
 	case configv1.PowerVSPlatformType:
+	case configv1.VSpherePlatformType:
 	default:
 		return nil, fmt.Errorf("%w: %s", errPlatformNotSupported, platform)
 	}
@@ -1444,7 +1472,7 @@ func restoreCAPIFields(existingCAPIMachineSet, convertedCAPIMachineSet *clusterv
 }
 
 // restoreMAPIFields restores the existing MAPI machine set fields to the converted MAPI machine set.
-func restoreMAPIFields(existingMAPIMachineSet, convertedMAPIMachineSet *mapiv1beta1.MachineSet) {
+func restoreMAPIFields(platform configv1.PlatformType, existingMAPIMachineSet, convertedMAPIMachineSet *mapiv1beta1.MachineSet) {
 	// Restore the MAPI object metadata fields.
 	convertedMAPIMachineSet.SetGeneration(existingMAPIMachineSet.GetGeneration())
 	convertedMAPIMachineSet.SetUID(existingMAPIMachineSet.GetUID())
@@ -1453,8 +1481,25 @@ func restoreMAPIFields(existingMAPIMachineSet, convertedMAPIMachineSet *mapiv1be
 	convertedMAPIMachineSet.SetResourceVersion(util.GetResourceVersion(client.Object(existingMAPIMachineSet)))
 	convertedMAPIMachineSet.SetNamespace(existingMAPIMachineSet.GetNamespace())
 	// Restore the MAPI machine set template labels.
-	convertedMAPIMachineSet.Spec.Template.Labels = util.MergeMaps(existingMAPIMachineSet.Spec.Template.Labels, convertedMAPIMachineSet.Spec.Template.Labels)
-	convertedMAPIMachineSet.Spec.Template.Spec.Labels = util.MergeMaps(existingMAPIMachineSet.Spec.Template.Spec.Labels, convertedMAPIMachineSet.Spec.Template.Spec.Labels)
+	templateLabels := existingMAPIMachineSet.Spec.Template.Labels
+	specLabels := existingMAPIMachineSet.Spec.Template.Spec.Labels
+
+	if platform == configv1.VSpherePlatformType {
+		// vSphere's converted metadata is authoritative for the failure domain, including its removal.
+		templateLabels = maps.Clone(templateLabels)
+		specLabels = maps.Clone(specLabels)
+
+		delete(templateLabels, consts.MAPIMachineMetadataLabelZone)
+		delete(specLabels, consts.MAPIMachineMetadataLabelZone)
+	}
+
+	convertedMAPIMachineSet.Spec.Template.Labels = util.MergeMaps(templateLabels, convertedMAPIMachineSet.Spec.Template.Labels)
+	convertedMAPIMachineSet.Spec.Template.Spec.Labels = util.MergeMaps(specLabels, convertedMAPIMachineSet.Spec.Template.Spec.Labels)
+
+	if platform == configv1.VSpherePlatformType {
+		capi2mapi.PreserveVSphereSelectorZone(existingMAPIMachineSet, convertedMAPIMachineSet)
+	}
+
 	// Restore API authoritativeness, as it gets lost in MAPI->CAPI->MAPI translation.
 	convertedMAPIMachineSet.Spec.AuthoritativeAPI = existingMAPIMachineSet.Spec.AuthoritativeAPI
 	convertedMAPIMachineSet.Spec.Template.Spec.AuthoritativeAPI = existingMAPIMachineSet.Spec.Template.Spec.AuthoritativeAPI
