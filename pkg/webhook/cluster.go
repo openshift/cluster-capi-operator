@@ -105,7 +105,7 @@ func isKnownInfraClusterKind(kind string) bool {
 	return slices.Contains(knownInfraClusterKinds(), kind)
 }
 
-// ValidateCreate implements webhook.Validator so a webhook will be registered for the type.
+// ValidateCreate implements admission.Validator so a webhook will be registered for the type.
 func (r *ClusterWebhook) ValidateCreate(ctx context.Context, cluster *clusterv1.Cluster) (admission.Warnings, error) {
 	errs := []error{}
 
@@ -128,7 +128,7 @@ func (r *ClusterWebhook) ValidateCreate(ctx context.Context, cluster *clusterv1.
 	return nil, nil
 }
 
-// ValidateUpdate implements webhook.Validator so a webhook will be registered for the type.
+// ValidateUpdate implements admission.Validator so a webhook will be registered for the type.
 func (r *ClusterWebhook) ValidateUpdate(ctx context.Context, _, newObj *clusterv1.Cluster) (admission.Warnings, error) {
 	infrastructureRefPath := field.NewPath("spec", "infrastructureRef")
 	if !newObj.Spec.InfrastructureRef.IsDefined() {
@@ -142,7 +142,7 @@ func (r *ClusterWebhook) ValidateUpdate(ctx context.Context, _, newObj *clusterv
 	return nil, nil
 }
 
-// ValidateDelete implements webhook.Validator so a webhook will be registered for the type.
+// ValidateDelete implements admission.Validator so a webhook will be registered for the type.
 func (r *ClusterWebhook) ValidateDelete(_ context.Context, cluster *clusterv1.Cluster) (admission.Warnings, error) {
 	if cluster.Namespace == openshiftCAPINamespace {
 		return nil, errNamespaceDeletionNotAllowed

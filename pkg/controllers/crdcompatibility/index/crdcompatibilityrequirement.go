@@ -32,7 +32,7 @@ const (
 	FieldCRDByName string = "status.crdName"
 )
 
-// CRDByName contains the logic to index CompatibilityRequirement by CRDRef.
+// CRDByName contains the logic to index CompatibilityRequirement by status.crdName.
 func CRDByName(obj client.Object) []string {
 	requirement, ok := obj.(*openshiftapiextensionsv1.CompatibilityRequirement)
 	if !ok {

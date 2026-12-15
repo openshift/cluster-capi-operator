@@ -67,7 +67,7 @@ type CoreClusterController struct {
 	Platform         configv1.PlatformType
 }
 
-// SetupWithManager sets the CoreClusterReconciler controller up with the given manager.
+// SetupWithManager sets the CoreClusterController up with the given manager.
 func (r *CoreClusterController) SetupWithManager(mgr ctrl.Manager) error {
 	if err := ctrl.NewControllerManagedBy(mgr).
 		Named(controllerName).
@@ -227,7 +227,7 @@ func (r *CoreClusterController) ensureCoreClusterControlPlaneInitializedConditio
 	return nil
 }
 
-// mapOCPPlatformToInfraClusterKindAndVersion maps an OCP Infrastructure PlatformType to a CAPI InfraCluster Kind and APIVersion.
+// mapOCPPlatformToInfraClusterKindAndVersionAndGroup maps an OCP Infrastructure PlatformType to a CAPI InfraCluster Kind, APIVersion and API group.
 func mapOCPPlatformToInfraClusterKindAndVersionAndGroup(platform configv1.PlatformType) (string, string, string, error) {
 	switch platform {
 	case configv1.AWSPlatformType:

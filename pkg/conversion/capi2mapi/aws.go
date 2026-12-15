@@ -109,7 +109,7 @@ func FromMachineSetAndAWSMachineTemplateAndAWSCluster(ms *clusterv1.MachineSet, 
 	}
 }
 
-// toProviderSpec converts a capi2mapi MachineAndAWSMachineTemplateAndAWSCluster into a MAPI AWSMachineProviderConfig.
+// toProviderSpec converts a capi2mapi machineAndAWSMachineAndAWSCluster into a MAPI AWSMachineProviderConfig.
 //
 //nolint:funlen
 func (m machineAndAWSMachineAndAWSCluster) toProviderSpec() (*mapiv1beta1.AWSMachineProviderConfig, []string, field.ErrorList) {
@@ -219,7 +219,7 @@ func (m machineAndAWSMachineAndAWSCluster) toProviderSpec() (*mapiv1beta1.AWSMac
 
 	// ProviderID - Populated at a different level.
 	// InstanceID - Ignore - Is a subset of providerID.
-	// Ignition - Ignore - Only has a version field and we force this to a particular value.
+	// Ignition - Version and StorageType are ignored (StorageType is hardcoded in MAPI to CAPI conversion). Proxy and TLS are rejected in handleUnsupportedAWSMachineFields.
 
 	if m.awsMachine.Spec.NetworkInterfaceType != "" && m.awsMachine.Spec.NetworkInterfaceType != awsv1.NetworkInterfaceTypeEFAWithENAInterface && m.awsMachine.Spec.NetworkInterfaceType != awsv1.NetworkInterfaceTypeENI {
 		errors = append(errors, field.Invalid(fldPath.Child("networkInterfaceType"), m.awsMachine.Spec.NetworkInterfaceType, "networkInterface type must be one of interface, efa or omitted, unsupported value"))
@@ -421,7 +421,7 @@ func convertCAPAMachineConditionsToMAPIMachineAWSProviderConditions(awsMachine *
 	}}
 }
 
-// ToMachine converts a capi2mapi MachineAndAWSMachineTemplate into a MAPI Machine.
+// ToMachine converts a capi2mapi machineAndAWSMachineAndAWSCluster into a MAPI Machine.
 func (m machineAndAWSMachineAndAWSCluster) ToMachine() (*mapiv1beta1.Machine, []string, error) {
 	if m.machine == nil || m.awsMachine == nil || m.awsCluster == nil {
 		return nil, nil, errCAPIMachineAWSMachineAWSClusterCannotBeNil
@@ -472,7 +472,7 @@ func (m machineAndAWSMachineAndAWSCluster) ToMachine() (*mapiv1beta1.Machine, []
 	return mapiMachine, warnings, nil
 }
 
-// ToMachineSet converts a capi2mapi MachineAndAWSMachineTemplate into a MAPI MachineSet.
+// ToMachineSet converts a capi2mapi machineSetAndAWSMachineTemplateAndAWSCluster into a MAPI MachineSet.
 func (m machineSetAndAWSMachineTemplateAndAWSCluster) ToMachineSet() (*mapiv1beta1.MachineSet, []string, error) {
 	if m.machineSet == nil || m.template == nil || m.awsCluster == nil || m.machineAndAWSMachineAndAWSCluster == nil {
 		return nil, nil, errCAPIMachineSetAWSMachineTemplateAWSClusterCannotBeNil

@@ -156,9 +156,8 @@ func setupPlatformReconcilers(ctx context.Context, log logr.Logger, mgr manager.
 		return fmt.Errorf("unable to setup webhooks: %w", err)
 	}
 
-	// Only setup controllers when expected. This avoids unnecessary Cluster API
-	// providers discovery, installs and reconciles when the platform is not
-	// supported.
+	// Only setup controllers when expected. This avoids unnecessary reconciles
+	// when Cluster API machine management is not enabled for this platform.
 	if !util.ShouldRunAncillaryCAPIControllers(featureGates, infra) {
 		log.Info("ClusterAPI Machine Management is not enabled for this platform, skipping ancillary CAPI controllers setup", "platform", platform)
 		return nil

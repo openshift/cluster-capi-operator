@@ -45,7 +45,7 @@ func (w *WarningHandler) HandleWarningHeader(code int, agent string, text string
 	w.inner.HandleWarningHeader(code, agent, text)
 }
 
-// HandleWarningHeaderWithContext is a test implementation of the rest.WarningHandler.HandleWarningHeaderWithContext method.
+// HandleWarningHeaderWithContext is a test implementation of the rest.WarningHandlerWithContext.HandleWarningHeaderWithContext method.
 func (w *WarningHandler) HandleWarningHeaderWithContext(_ context.Context, code int, agent string, text string) {
 	w.inner.HandleWarningHeader(code, agent, text)
 }

@@ -142,7 +142,7 @@ func setupControllers(ctx context.Context, mgr ctrl.Manager) error {
 		return fmt.Errorf("unable to create controller %s: %w", "ObjectValidator", err)
 	}
 
-	// Setup the objectpruning controller and webhook
+	// Setup the objectpruning webhook
 	objectPruner := objectpruning.NewValidator()
 	if err := objectPruner.SetupWithManager(ctx, mgr); err != nil {
 		return fmt.Errorf("unable to create controller %s: %w", "ObjectPruner", err)

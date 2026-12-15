@@ -64,12 +64,12 @@ type awsMachineSetAndInfra struct {
 	*awsMachineAndInfra
 }
 
-// FromAWSMachineAndInfra wraps a Machine API Machine for AWS and the OCP Infrastructure object into a mapi2capi AWSProviderSpec.
+// FromAWSMachineAndInfra wraps a Machine API Machine for AWS and the OCP Infrastructure object into a mapi2capi Machine.
 func FromAWSMachineAndInfra(m *mapiv1beta1.Machine, i *configv1.Infrastructure) Machine {
 	return &awsMachineAndInfra{machine: m, infrastructure: i}
 }
 
-// FromAWSMachineSetAndInfra wraps a Machine API MachineSet for AWS and the OCP Infrastructure object into a mapi2capi AWSProviderSpec.
+// FromAWSMachineSetAndInfra wraps a Machine API MachineSet for AWS and the OCP Infrastructure object into a mapi2capi MachineSet.
 func FromAWSMachineSetAndInfra(m *mapiv1beta1.MachineSet, i *configv1.Infrastructure) MachineSet {
 	return &awsMachineSetAndInfra{
 		machineSet:     m,
@@ -264,8 +264,8 @@ func (m *awsMachineAndInfra) toAWSMachine(providerSpec mapiv1beta1.AWSMachinePro
 		NonRootVolumes:          nonRootVolumes,
 		PlacementGroupName:      providerSpec.PlacementGroupName,
 		PlacementGroupPartition: int64(ptr.Deref(providerSpec.PlacementGroupPartition, 0)),
-		// ProviderID. This is populated when this is called in higher level funcs (ToMachine(), ToMachineSet()).
-		// InstanceID. This is populated when this is called in higher level funcs (ToMachine(), ToMachineSet()).
+		// ProviderID. This is populated by the caller, toMachineAndInfrastructureMachine(), when the Machine has a providerID.
+		// InstanceID. This is populated by the caller, toMachineAndInfrastructureMachine(), from the providerID.
 		PublicIP:              providerSpec.PublicIP,
 		RootVolume:            rootVolume,
 		SSHKeyName:            providerSpec.KeyName,
@@ -376,8 +376,8 @@ func convertMAPIMachineStatusToAWSMachineStatus(mapiMachine *mapiv1beta1.Machine
 		InstanceState: ptr.To(awsv1.InstanceState(ptr.Deref(mapiProviderStatus.InstanceState, ""))),
 		Conditions:    convertMAPIMachineAWSProviderConditionsToAWSMachineConditions(&mapiProviderStatus),
 
-		// FailureReason: // Not set here because we already set it on the Cluster API Machine form .Status.ErrReason
-		// FailureMessage: // Not set here because we already set it on the Cluster API Machine form .Status.ErrMessage
+		// FailureReason: // Not set here because we already set it on the Cluster API Machine from .Status.ErrorReason
+		// FailureMessage: // Not set here because we already set it on the Cluster API Machine from .Status.ErrorMessage
 	}
 
 	// Convert DedicatedHost status if present
@@ -457,7 +457,7 @@ func AWSProviderSpecFromRawExtension(rawExtension *runtime.RawExtension) (mapiv1
 	return spec, nil
 }
 
-// AWSProviderStatusFromRawExtension unmarshals a raw extension into an AWSMachineProviderConfig type.
+// AWSProviderStatusFromRawExtension unmarshals a raw extension into an AWSMachineProviderStatus type.
 func AWSProviderStatusFromRawExtension(rawExtension *runtime.RawExtension) (mapiv1beta1.AWSMachineProviderStatus, error) {
 	if rawExtension == nil {
 		return mapiv1beta1.AWSMachineProviderStatus{}, nil

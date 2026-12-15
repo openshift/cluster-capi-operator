@@ -84,7 +84,7 @@ const (
 
 	// ReasonEphemeralError indicates that the controller encountered an ephemeral error.
 	// An observer should continue to wait.
-	// If this condition persists, the ClusterOperator will eventually enter a degraded state.
+	// The ClusterOperator does not currently report Degraded if this condition persists.
 	ReasonEphemeralError
 
 	// ReasonNonRetryableError indicates that the controller encountered a non-retryable error.

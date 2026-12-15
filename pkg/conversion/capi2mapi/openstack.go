@@ -83,7 +83,7 @@ func FromMachineSetAndOpenStackMachineTemplateAndOpenStackCluster(ms *clusterv1.
 	}
 }
 
-// toProviderSpec converts a capi2mapi MachineAndOpenStackMachineTemplateAndOpenStackCluster into a MAPI OpenStackMachineProviderConfig.
+// toProviderSpec converts a capi2mapi machineAndOpenStackMachineAndOpenStackCluster into a MAPI OpenstackProviderSpec.
 //
 //nolint:funlen
 func (m machineAndOpenStackMachineAndOpenStackCluster) toProviderSpec() (*mapiv1alpha1.OpenstackProviderSpec, []string, field.ErrorList) {
@@ -177,7 +177,7 @@ func (m machineAndOpenStackMachineAndOpenStackCluster) toProviderSpec() (*mapiv1
 	return &mapoProviderConfig, warnings, nil
 }
 
-// ToMachine converts a capi2mapi MachineAndOpenStackMachineTemplate into a MAPI Machine.
+// ToMachine converts a capi2mapi machineAndOpenStackMachineAndOpenStackCluster into a MAPI Machine.
 func (m machineAndOpenStackMachineAndOpenStackCluster) ToMachine() (*mapiv1beta1.Machine, []string, error) {
 	if m.machine == nil || m.openstackMachine == nil || m.openstackCluster == nil {
 		return nil, nil, errCAPIMachineOpenStackMachineOpenStackClusterCannotBeNil
@@ -240,7 +240,7 @@ func openstackRawExtensionFromProviderSpec(spec *mapiv1alpha1.OpenstackProviderS
 	}, nil
 }
 
-// ToMachineSet converts a capi2mapi MachineAndOpenStackMachineTemplate into a MAPI MachineSet.
+// ToMachineSet converts a capi2mapi machineSetAndOpenStackMachineTemplateAndOpenStackCluster into a MAPI MachineSet.
 func (m machineSetAndOpenStackMachineTemplateAndOpenStackCluster) ToMachineSet() (*mapiv1beta1.MachineSet, []string, error) {
 	if m.machineSet == nil || m.template == nil || m.openstackCluster == nil || m.machineAndOpenStackMachineAndOpenStackCluster == nil {
 		return nil, nil, errCAPIMachineSetOpenStackMachineTemplateOpenStackClusterCannotBeNil

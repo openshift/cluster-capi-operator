@@ -190,9 +190,9 @@ func isCRD(obj *unstructured.Unstructured) bool {
 
 // processAdoptExistingAnnotations processes the adopt-existing annotation on
 // each object. Objects with the annotation are deep copied and the annotation
-// is stripped from the copy. Objects with "always" get a per-object
-// CollisionProtectionIfNoController option. Objects without the annotation are
-// returned unchanged.
+// is stripped from the copy, and the per-object reconcile options for the
+// annotation value are returned alongside the objects. Objects without the
+// annotation are returned unchanged.
 //
 // This function assumes that annotation values have already been validated
 // during revision creation.

@@ -32,8 +32,8 @@ import (
 )
 
 // validateMachineAWSLoadBalancers validates that when converting from MAPI->CAPI:
-//   - Control plane machines must define an internal load balancer with "-int" suffix.
-//   - Control plane machines can define an secondary external load balancer with "-ext" suffix.
+//   - Control plane machines must reference the AWSCluster ControlPlaneLoadBalancer.
+//   - Control plane machines must also reference the AWSCluster SecondaryControlPlaneLoadBalancer, if one is set.
 //   - MAPI machine's load balancers must match the AWSCluster load balancers.
 //   - Worker machines must not define load balancers.
 func (r *MachineSyncReconciler) validateMachineAWSLoadBalancers(ctx context.Context, mapiMachine *mapiv1beta1.Machine) error {

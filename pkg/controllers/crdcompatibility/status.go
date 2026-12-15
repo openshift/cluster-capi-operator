@@ -107,7 +107,7 @@ func (r *reconcileState) getProgressingCondition(reconcileErr error) *metav1appl
 	return progressingCondition
 }
 
-// Ready indicates whether the CRDCompatibilityRequirement has been completely admitted, i.e. all required admission policies have been created.
+// Admitted indicates whether the CompatibilityRequirement has been admitted, i.e. the compatibilityCRD in its spec has been parsed successfully.
 func (r *reconcileState) getAdmittedCondition() *metav1applyconfig.ConditionApplyConfiguration {
 	admittedCondition := metav1applyconfig.Condition().WithType(openshiftapiextensionsv1.CompatibilityRequirementAdmitted)
 

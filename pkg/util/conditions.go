@@ -226,7 +226,7 @@ func EnsureCAPIV1Beta1Conditions(existing v1beta1conditions.Setter, converted v1
 		v1beta1conditions.Set(existing, &convertedConditions[i])
 	}
 
-	// Copy them back to the convertedCAPIMachine.
+	// Copy them back to the converted object.
 	converted.SetConditions(existing.GetConditions())
 }
 
@@ -238,7 +238,7 @@ func EnsureCAPIV1Beta2Conditions(existing v1beta2conditions.Setter, converted v1
 		v1beta2conditions.Set(existing, convertedConditions[i])
 	}
 
-	// Copy them back to the convertedCAPIMachine.
+	// Copy them back to the converted object.
 	converted.SetV1Beta2Conditions(existing.GetV1Beta2Conditions())
 }
 
@@ -250,7 +250,7 @@ func EnsureCAPIDeprecatedV1Beta1Conditions(existing deprecatedv1beta1conditions.
 		deprecatedv1beta1conditions.Set(existing, &convertedConditions[i])
 	}
 
-	// Copy them back to the convertedCAPIMachine.
+	// Copy them back to the converted object.
 	converted.SetV1Beta1Conditions(existing.GetV1Beta1Conditions())
 }
 
@@ -262,6 +262,6 @@ func EnsureCAPIConditions(existing conditions.Setter, converted conditions.Sette
 		conditions.Set(existing, convertedConditions[i])
 	}
 
-	// Copy them back to the convertedCAPIMachine.
+	// Copy them back to the converted object.
 	converted.SetConditions(existing.GetConditions())
 }

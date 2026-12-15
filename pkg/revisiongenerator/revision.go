@@ -177,8 +177,8 @@ func orderedCRDList(crds []string) []string {
 }
 
 // ContentID returns a unique identifier for the revision's content.
-// Specifically it returns a SHA256 over all manifests and substitutions,
-// but callers MUST NOT assume this.
+// Specifically it returns a SHA256 over all manifests, substitutions and
+// unmanaged CRDs, but callers MUST NOT assume this.
 func (r *renderedRevision) ContentID() (string, error) {
 	if r.contentID != "" {
 		return r.contentID, nil

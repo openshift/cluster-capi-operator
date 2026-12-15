@@ -345,10 +345,7 @@ var _ = Describe("[sig-cluster-lifecycle][OCPFeatureGate:ClusterAPIOperator] Clu
 
 		// The AfterAll runs before the DeferCleanups registered in BeforeAll
 		// (CVO restore, fixture teardown, namespace deletion), so the reset
-		// below happens while the CVO still sees a sane update service. A
-		// per-It DeferCleanup is deliberately not used either: it would run
-		// between the Its, but It 3 builds on the CRD state It 2 leaves
-		// behind.
+		// below happens while the CVO still sees a sane update service.
 		AfterAll(func(ctx SpecContext) {
 			// A skip or failure before the initial ClusterAPI state was
 			// captured means the test has changed nothing: nothing to reset.
@@ -629,8 +626,7 @@ func expectUpgradeableCondition(ctx context.Context, status configv1.ConditionSt
 
 // createIncompatibleClustersCRD creates the payload fixture CRD with
 // spec.availabilityGates removed from every served version. The AfterAll
-// deletes it again (a per-It DeferCleanup would run between the Its, but
-// It 3 builds on the CRD this leaves behind).
+// deletes it again.
 func createIncompatibleClustersCRD(ctx context.Context, fixture *apiextensionsv1.CustomResourceDefinition) {
 	GinkgoHelper()
 
@@ -764,9 +760,10 @@ func restoreClustersCRDFromSnapshot(ctx context.Context, snapshot *apiextensions
 }
 
 // markClustersCRDUnmanaged appends the Clusters CRD to
-// ClusterAPI/cluster.spec.unmanagedCustomResourceDefinitions and waits for
-// the revision rollout the append triggers: the remediation write must
-// happen under the new revision's Deny requirement.
+// ClusterAPI/cluster.spec.unmanagedCustomResourceDefinitions and returns the
+// updated ClusterAPI. It does not wait for the revision rollout the append
+// triggers; the caller waits on the returned Generation after remediating
+// the CRD.
 func markClustersCRDUnmanaged(ctx context.Context) *operatorv1.ClusterAPI {
 	GinkgoHelper()
 

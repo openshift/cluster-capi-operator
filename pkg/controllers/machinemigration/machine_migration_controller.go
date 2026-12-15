@@ -171,9 +171,8 @@ func (r *MachineMigrationReconciler) Reconcile(ctx context.Context, req reconcil
 		logger.Info("Requested pausing for authoritative machine")
 
 		// Wait for the change to propagate.
-		// Since there is not a watch for CAPI infra machines here
-		// we will not get an event for the CAPI infra machine's paused condition change,
-		// as such, manually requeue.
+		// The CAPI machine and infra machine are watched, so their paused condition
+		// changes also trigger a reconcile; requeue shortly regardless.
 		return ctrl.Result{RequeueAfter: time.Second}, nil
 	}
 
@@ -281,8 +280,8 @@ func (r *MachineMigrationReconciler) ensureUnpauseRequestedOnNewAuthoritativeRes
 			}
 		}
 	case mapiv1beta1.MachineAuthorityMachineAPI:
-		// For requesting unpausing of a MAPI resource, it is sufficient to switch the spec.AuthoritativeAPI field on the MAPI resource.
-		// which is already done before this code runs in this controller. Nothing to do here.
+		// For requesting unpausing of a MAPI resource, it is sufficient to set the status.authoritativeAPI field on the MAPI resource to MachineAPI,
+		// which Reconcile does after this function returns. Nothing to do here.
 	case mapiv1beta1.MachineAuthorityMigrating:
 		// Value is disallowed by the openAPI schema validation.
 	}
@@ -297,7 +296,7 @@ func (r *MachineMigrationReconciler) requestOldAuthoritativeResourcePaused(ctx c
 	//nolint:wsl
 	switch m.Spec.AuthoritativeAPI {
 	case mapiv1beta1.MachineAuthorityClusterAPI:
-		// For requesting pausing of a MAPI resource, it is sufficient to switch the spec.AuthoritativeAPI field on the MAPI resource.
+		// For requesting pausing of a MAPI resource, it is sufficient to set the status.authoritativeAPI field on the MAPI resource to Migrating,
 		// which is already done before this code runs in this controller.
 	case mapiv1beta1.MachineAuthorityMachineAPI:
 		// For requesting pausing of a CAPI resource, set the paused annotation on it.
@@ -380,8 +379,8 @@ func (r *MachineMigrationReconciler) isSynchronized(ctx context.Context, mapiMac
 			return false, fmt.Errorf("failed to get Cluster API machine: %w", err)
 		}
 
-		// Given the CAPI infra machine template is immutable
-		// we do not check for its generation to be synced up with the generation of the MAPI machine set.
+		// Given the CAPI infra machine is immutable
+		// we do not check for its generation to be synced up with the generation of the MAPI machine.
 		return (mapiMachine.Status.SynchronizedGeneration == capiMachine.Generation), nil
 	case mapiv1beta1.MachineAuthorityMigrating:
 	}

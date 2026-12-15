@@ -14,7 +14,7 @@ By default, capi-installer has permissions to create the following resources:
 * clusterroles
 * clusterrolebindings
 
-#### Namespaced to openshift-capi-installer
+#### Namespaced to openshift-cluster-api
 
 * serviceaccounts
 * services
@@ -24,7 +24,7 @@ By default, capi-installer has permissions to create the following resources:
 
 #### Extending capi-installer permissions
 
-If a provider must install any other resource or resources outside of the openshift-capi-installer namespace these permissions can be extended using the aggregated ClusterRole `openshift-capi-installer:provider-permissions`, which uses label `capi-operator.openshift.io/aggregate-to-installer: "true"`.
+If a provider must install any other resource or resources outside of the openshift-cluster-api namespace these permissions can be extended using the aggregated ClusterRole `openshift-capi-installer:provider-permissions`, which uses label `capi-operator.openshift.io/aggregate-to-installer: "true"`.
 This ClusterRole must be installed via the provider's CVO manifests.
 e.g.:
 

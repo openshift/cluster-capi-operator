@@ -277,8 +277,8 @@ func replaceCertMangerServiceSecret(obj client.Object, serviceSecretNames map[st
 	}
 }
 
-// generateInfraClusterProtectionPolicy generates a Validating Admission Policy and Binding for protecting
-// InfraClusters created by the cluster-capi-operator from deletion and editing.
+// generateInfraClusterProtectionPolicy generates a Validating Admission Policy and Binding that prevent
+// deletion of the cluster's InfraCluster, i.e. the one named after the cluster infrastructureName.
 func generateInfraClusterProtectionPolicy(crd *apiextensionsv1.CustomResourceDefinition) []client.Object {
 	var policy client.Object = &admissionregistration.ValidatingAdmissionPolicy{
 		ObjectMeta: metav1.ObjectMeta{

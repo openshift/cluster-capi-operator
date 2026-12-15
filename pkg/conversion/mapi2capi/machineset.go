@@ -60,7 +60,7 @@ func fromMAPIMachineSetToCAPIMachineSet(mapiMachineSet *mapiv1beta1.MachineSet) 
 					MinReadySeconds: nilIfZero(mapiMachineSet.Spec.MinReadySeconds),
 				},
 			},
-			// MachineNamingStrategy: // Not supported in MAPI, remains nil. No equivalent field in MAPI MachineSet.
+			// MachineNaming: // Not supported in MAPI, remains unset. No equivalent field in MAPI MachineSet.
 			// AuthoritativeAPI: // Ignore, this is part of the conversion mechanism.
 		},
 		Status: convertMAPIMachineSetToCAPIMachineSetStatus(mapiMachineSet, specSelector),
