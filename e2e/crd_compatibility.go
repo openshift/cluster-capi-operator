@@ -16,6 +16,11 @@ limitations under the License.
 package e2e
 
 import (
+	"errors"
+	"fmt"
+	"slices"
+	"strings"
+
 	. "github.com/onsi/ginkgo/v2"
 	. "github.com/onsi/gomega"
 
@@ -39,6 +44,11 @@ const (
 
 	staticVWCCRDValidation = "openshift-compatibility-requirements-apiextensions-k8s-io-v1-customresourcedefinition-validation"
 	staticVWCCRValidation  = "openshift-compatibility-requirements-apiextensions-openshift-io-v1-compatibilityrequirement-validation"
+)
+
+var (
+	errNoNonTerminalPods        = errors.New("no non-terminal pods found")
+	errNonTerminalPodNotRunning = errors.New("non-terminal pods are not Running")
 )
 
 func waitForRequirementReady(crd *apiextensionsv1.CustomResourceDefinition, requirement *openshiftapiextensionsv1.CompatibilityRequirement) {
@@ -91,6 +101,34 @@ func testCRDGVK(crd *apiextensionsv1.CustomResourceDefinition) schema.GroupVersi
 	}
 }
 
+// checkNonTerminalPodsRunning requires at least one pod outside the Succeeded and Failed phases and
+// requires every such pod to be Running. Terminal pods are ignored because a replaced replica can leave
+// its pod object behind in a terminal phase while the Deployment is healthy, and nothing deletes it promptly.
+func checkNonTerminalPodsRunning(pods []corev1.Pod) error {
+	nonTerminal := slices.DeleteFunc(slices.Clone(pods), isTerminalPod)
+	if len(nonTerminal) == 0 {
+		return fmt.Errorf("%w among %d listed pods", errNoNonTerminalPods, len(pods))
+	}
+
+	var notRunning []string
+
+	for _, pod := range nonTerminal {
+		if pod.Status.Phase != corev1.PodRunning {
+			notRunning = append(notRunning, fmt.Sprintf("%s (%s)", pod.Name, pod.Status.Phase))
+		}
+	}
+
+	if len(notRunning) > 0 {
+		return fmt.Errorf("%w: %s", errNonTerminalPodNotRunning, strings.Join(notRunning, ", "))
+	}
+
+	return nil
+}
+
+func isTerminalPod(pod corev1.Pod) bool {
+	return pod.Status.Phase == corev1.PodSucceeded || pod.Status.Phase == corev1.PodFailed
+}
+
 var _ = Describe("[sig-cluster-lifecycle][OCPFeatureGate:CRDCompatibilityRequirementOperator] CRD Compatibility Checker", Ordered, func() {
 	BeforeAll(func() {
 		if !framework.IsFeatureGateEnabled(ctx, cl, features.FeatureGateCRDCompatibilityRequirementOperator) {
@@ -117,15 +155,15 @@ var _ = Describe("[sig-cluster-lifecycle][OCPFeatureGate:CRDCompatibilityRequire
 				}).WithTimeout(framework.WaitLong).WithPolling(framework.RetryMedium).Should(Succeed())
 			})
 
-			By("Checking all pods are Running", func() {
+			By("Checking all non-terminal pods are Running", func() {
 				Eventually(func(g Gomega) {
 					pods := &corev1.PodList{}
 					g.Expect(cl.List(ctx, pods,
 						client.InNamespace(framework.CompatibilityRequirementsNamespace),
 						client.MatchingLabels{"k8s-app": crdCompatibilityDeploymentName},
 					)).To(Succeed())
-					g.Expect(pods.Items).ToNot(BeEmpty(), "expected at least one pod")
-					g.Expect(pods.Items).To(HaveEach(HaveField("Status.Phase", Equal(corev1.PodRunning))))
+					g.Expect(checkNonTerminalPodsRunning(pods.Items)).To(Succeed(),
+						"expected at least one non-terminal pod and every non-terminal pod Running")
 				}).WithTimeout(framework.WaitMedium).WithPolling(framework.RetryMedium).Should(Succeed())
 			})
 
