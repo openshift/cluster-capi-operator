@@ -32,3 +32,6 @@ webhooks:
     resources:
     - customresourcedefinitions
   sideEffects: None
+  # Maximum timeout is an attempt to work round a period of control plane
+  # instability observed during early bootstrap in Agent-Based installation
+  timeoutSeconds: 30
