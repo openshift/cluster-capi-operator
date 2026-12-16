@@ -224,6 +224,13 @@ func (r *InfraClusterController) ensureInfraCluster(ctx context.Context, log log
 		if err != nil {
 			return nil, fmt.Errorf("error getting InfraCluster object: %w", err)
 		}
+	case configv1.NutanixPlatformType:
+		var err error
+
+		infraCluster, err = r.ensureNutanixCluster(ctx, log)
+		if err != nil {
+			return nil, fmt.Errorf("error getting InfraCluster object: %w", err)
+		}
 	default:
 		return nil, errPlatformNotSupported
 	}
@@ -243,7 +250,7 @@ func (r *InfraClusterController) SetupWithManager(mgr ctrl.Manager, watchedObjec
 		r.MAPINamespace = defaultMAPINamespace
 	}
 
-	if err := ctrl.NewControllerManagedBy(mgr).
+	b := ctrl.NewControllerManagedBy(mgr).
 		Named(controllerName).
 		// The create trigger reconciles once at startup; the scoped update
 		// trigger republishes status that was skipped against a stale informer.
@@ -266,8 +273,13 @@ func (r *InfraClusterController) SetupWithManager(mgr ctrl.Manager, watchedObjec
 			&mapiv1beta1.Machine{},
 			handler.EnqueueRequestsFromMapFunc(operatorstatus.ToClusterOperator),
 			builder.WithPredicates(util.FilterNamespace(r.MAPINamespace)),
-		).
-		Complete(r); err != nil {
+		)
+
+	if r.Platform == configv1.NutanixPlatformType {
+		b = r.watchNutanixSources(b)
+	}
+
+	if err := b.Complete(r); err != nil {
 		return fmt.Errorf("failed to create controller: %w", err)
 	}
 
