@@ -28,18 +28,20 @@ import (
 	"k8s.io/apimachinery/pkg/runtime"
 
 	"k8s.io/client-go/rest"
+	"k8s.io/client-go/tools/record"
+	awsv1 "sigs.k8s.io/cluster-api-provider-aws/v2/api/v1beta2"
 	clusterv1 "sigs.k8s.io/cluster-api/api/core/v1beta2"
 	ctrl "sigs.k8s.io/controller-runtime"
 	"sigs.k8s.io/controller-runtime/pkg/builder"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/handler"
+	"sigs.k8s.io/yaml"
 
 	configv1 "github.com/openshift/api/config/v1"
 	mapiv1 "github.com/openshift/api/machine/v1"
 	mapiv1beta1 "github.com/openshift/api/machine/v1beta1"
 	"github.com/openshift/cluster-capi-operator/pkg/operatorstatus"
 	"github.com/openshift/cluster-capi-operator/pkg/util"
-	"sigs.k8s.io/yaml"
 )
 
 const (
@@ -69,10 +71,14 @@ type InfraClusterController struct {
 	client.Client
 	Scheme        *runtime.Scheme
 	RestCfg       *rest.Config
+	Recorder      record.EventRecorder
 	Platform      configv1.PlatformType
 	Infra         *configv1.Infrastructure
 	MAPINamespace string
 	CAPINamespace string
+	// AWSEC2Client is an optional EC2 client used to resolve and verify public subnets.
+	// Tests inject a fake; production builds one from AWS credentials secrets when needed.
+	AWSEC2Client awsEC2Client
 }
 
 // Reconcile reconciles the cluster-api ClusterOperator object.
@@ -104,7 +110,28 @@ func (r *InfraClusterController) reconcile(ctx context.Context, log logr.Logger)
 		return ResultGenerator.Error(err)
 	}
 
+	// AWS public-subnet sync is best-effort relative to readiness: requeue on failure
+	// without marking the InfraCluster ensure path as failed.
+	if err := r.ensureManagedAWSClusterPublicSubnets(ctx, log, infraCluster); err != nil {
+		log.Error(err, "Failed to ensure AWSCluster public subnets; requeueing")
+
+		return ResultGenerator.Success().WithRequeueAfter(awsPublicSubnetRequeueAfter)
+	}
+
 	return ResultGenerator.Success()
+}
+
+func (r *InfraClusterController) ensureManagedAWSClusterPublicSubnets(ctx context.Context, log logr.Logger, infraCluster client.Object) error {
+	if r.Platform != configv1.AWSPlatformType {
+		return nil
+	}
+
+	awsCluster, ok := infraCluster.(*awsv1.AWSCluster)
+	if !ok || awsCluster == nil {
+		return nil
+	}
+
+	return r.ensureAWSClusterPublicSubnets(ctx, log, awsCluster)
 }
 
 // reconcileInfraCluster reconciles the InfraCluster object.
@@ -243,7 +270,11 @@ func (r *InfraClusterController) SetupWithManager(mgr ctrl.Manager, watchedObjec
 		r.MAPINamespace = defaultMAPINamespace
 	}
 
-	if err := ctrl.NewControllerManagedBy(mgr).
+	if r.Recorder == nil {
+		r.Recorder = mgr.GetEventRecorderFor(controllerName)
+	}
+
+	controllerBuilder := ctrl.NewControllerManagedBy(mgr).
 		Named(controllerName).
 		// The create trigger reconciles once at startup; the scoped update
 		// trigger republishes status that was skipped against a stale informer.
@@ -261,17 +292,45 @@ func (r *InfraClusterController) SetupWithManager(mgr ctrl.Manager, watchedObjec
 			handler.EnqueueRequestsFromMapFunc(operatorstatus.ToClusterOperator),
 			builder.WithPredicates(util.FilterNamespace(r.MAPINamespace)),
 		).
-		// Watch control plane Machines as a fallback provider spec source when CPMS is absent or inactive.
+		// Watch Machines as a fallback provider spec source when CPMS is absent or inactive,
+		// and to discover publicIP subnets that must be mirrored onto AWSCluster.
 		Watches(
 			&mapiv1beta1.Machine{},
 			handler.EnqueueRequestsFromMapFunc(operatorstatus.ToClusterOperator),
 			builder.WithPredicates(util.FilterNamespace(r.MAPINamespace)),
 		).
-		Complete(r); err != nil {
+		// Watch MachineSets so publicIP subnet requirements are applied before replicas are scaled up.
+		Watches(
+			&mapiv1beta1.MachineSet{},
+			handler.EnqueueRequestsFromMapFunc(operatorstatus.ToClusterOperator),
+			builder.WithPredicates(util.FilterNamespace(r.MAPINamespace)),
+		)
+
+	if err := r.withAWSPublicSubnetWatches(controllerBuilder).Complete(r); err != nil {
 		return fmt.Errorf("failed to create controller: %w", err)
 	}
 
 	return nil
+}
+
+// withAWSPublicSubnetWatches adds AWS-specific watches used to keep AWSCluster public
+// subnets in sync with machines that request public IPs.
+func (r *InfraClusterController) withAWSPublicSubnetWatches(controllerBuilder *builder.Builder) *builder.Builder {
+	if r.Platform != configv1.AWSPlatformType {
+		return controllerBuilder
+	}
+
+	return controllerBuilder.
+		Watches(
+			&awsv1.AWSMachine{},
+			handler.EnqueueRequestsFromMapFunc(operatorstatus.ToClusterOperator),
+			builder.WithPredicates(util.FilterNamespace(r.CAPINamespace)),
+		).
+		Watches(
+			&awsv1.AWSMachineTemplate{},
+			handler.EnqueueRequestsFromMapFunc(operatorstatus.ToClusterOperator),
+			builder.WithPredicates(util.FilterNamespace(r.CAPINamespace)),
+		)
 }
 
 func setReadiness(infraCluster client.Object, readiness bool) error {

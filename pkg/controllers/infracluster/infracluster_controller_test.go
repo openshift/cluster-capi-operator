@@ -118,7 +118,7 @@ var _ = Describe("InfraCluster", func() {
 	JustBeforeEach(func() {
 		mgrCtx, mgrCancel = context.WithCancel(context.Background())
 		mgrDone = make(chan struct{})
-		startManager(mgrCtx, mgrDone, ocpInfraAWS, capiNamespace.Name, mapiNamespace.Name)
+		startManager(mgrCtx, mgrDone, ocpInfraAWS, capiNamespace.Name, mapiNamespace.Name, nil)
 	})
 
 	AfterEach(func() {
@@ -402,7 +402,7 @@ func mustPatchAWSInfraClusterReadiness(awsInfraCluster *awsv1.AWSCluster, readin
 	})).Should(Succeed())
 }
 
-func startManager(mgrCtx context.Context, mgrDone chan struct{}, ocpInfra *configv1.Infrastructure, capiNamespace string, mapiNamespace string) {
+func startManager(mgrCtx context.Context, mgrDone chan struct{}, ocpInfra *configv1.Infrastructure, capiNamespace string, mapiNamespace string, ec2Client awsEC2Client) {
 	By("Setting up a manager and controller")
 
 	var mgr ctrl.Manager
@@ -428,6 +428,7 @@ func startManager(mgrCtx context.Context, mgrDone chan struct{}, ocpInfra *confi
 		Platform:      ocpInfra.Status.PlatformStatus.Type,
 		CAPINamespace: capiNamespace,
 		MAPINamespace: mapiNamespace,
+		AWSEC2Client:  ec2Client,
 	}
 
 	// TODO: set watch to the right Infra Cluster in setupwithmanager
@@ -444,6 +445,13 @@ func startManager(mgrCtx context.Context, mgrDone chan struct{}, ocpInfra *confi
 }
 
 func stopManager(mgrCancel context.CancelFunc, mgrDone chan struct{}) {
+	// Guard against a BeforeEach that failed before the manager was started: mgrCancel is still
+	// nil and mgrDone was never closed, so calling cancel or waiting would panic or block and
+	// prevent resource cleanup in AfterEach.
+	if mgrCancel == nil {
+		return
+	}
+
 	By("Stopping the manager")
 	mgrCancel()
 	// Wait for the mgrDone to be closed, which will happen once the mgr has stopped
