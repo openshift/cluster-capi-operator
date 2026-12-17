@@ -29,6 +29,7 @@ require (
 	github.com/openshift/cluster-api-actuator-pkg v0.0.0-20260929140943-2355afea5804
 	github.com/openshift/cluster-api-provider-baremetal v0.0.0-20250619124612-fb678fec5f7e
 	github.com/openshift/cluster-capi-operator v0.0.0-20260730093403-b05f43ce9738
+	github.com/openshift/library-go v0.0.0-20261117022826-d0be5e7c4fc8
 	github.com/openshift/origin/test/shared v0.0.0-20261030142106-895e3d93a081
 	k8s.io/api v0.37.1
 	k8s.io/apiextensions-apiserver v0.37.1
@@ -108,7 +109,6 @@ require (
 	github.com/openshift/cluster-api-actuator-pkg/testutils v0.0.0 // indirect
 	github.com/openshift/cluster-autoscaler-operator v0.0.1-0.20260608074635-5c8643284941 // indirect
 	github.com/openshift/cluster-capi-operator/manifests-gen v0.0.0-00010101000000-000000000000 // indirect
-	github.com/openshift/library-go v0.0.0-20261117022826-d0be5e7c4fc8 // indirect
 	github.com/openshift/machine-api-operator v0.2.1-0.20260924000945-56ace7600d0f // indirect
 	github.com/pkg/errors v0.9.1 // indirect
 	github.com/pmezard/go-difflib v1.0.1-0.20181226105442-5d4384ee4fb2 // indirect

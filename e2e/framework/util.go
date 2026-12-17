@@ -20,6 +20,7 @@ import (
 	"net/url"
 	"sort"
 	"strconv"
+	"sync"
 	"time"
 
 	. "github.com/onsi/ginkgo/v2"
@@ -33,6 +34,8 @@ import (
 
 	configv1 "github.com/openshift/api/config/v1"
 	"github.com/openshift/cluster-capi-operator/pkg/test"
+	"github.com/openshift/cluster-capi-operator/pkg/util"
+	"github.com/openshift/library-go/pkg/operator/configobserver/featuregates"
 )
 
 // SortListByName sorts the Items of a Kubernetes list object in place by metadata name.
@@ -74,9 +77,23 @@ func GetControlPlaneHostAndPort(ctx context.Context, cl client.Client) (string, 
 	return apiUrl.Hostname(), int32(port), nil
 }
 
+var (
+	fetchFeatureGate sync.Once
+	featureGate      featuregates.FeatureGate
+)
+
 // IsFeatureGateEnabled checks if the named feature gate is enabled for the
 // current cluster version.
 func IsFeatureGateEnabled(ctx context.Context, cl client.Client, name configv1.FeatureGateName) bool {
+	fetchFeatureGate.Do(func() {
+		featureGate = GetFeatureGate(ctx, cl)
+	})
+	return featureGate.Enabled(name)
+}
+
+// GetFeatureGate returns the set of feature gates enabled for the current
+// version as a FeatureGate
+func GetFeatureGate(ctx context.Context, cl client.Client) featuregates.FeatureGate {
 	clusterVersion := &configv1.ClusterVersion{
 		ObjectMeta: metav1.ObjectMeta{Name: "version"},
 	}
@@ -102,14 +119,16 @@ func IsFeatureGateEnabled(ctx context.Context, cl client.Client, name configv1.F
 		if fg.Version != desiredVersion {
 			continue
 		}
-		for _, enabled := range fg.Enabled {
-			if enabled.Name == name {
-				return true
-			}
-		}
+
+		toFeatureGateName := func(attr configv1.FeatureGateAttributes) configv1.FeatureGateName { return attr.Name }
+		enabled := util.SliceMap(fg.Enabled, toFeatureGateName)
+		disabled := util.SliceMap(fg.Disabled, toFeatureGateName)
+
+		return featuregates.NewFeatureGate(enabled, disabled)
 	}
 
-	return false
+	Fail(fmt.Sprintf("No FeatureGates found for current version %q", desiredVersion))
+	return nil
 }
 
 func AssertDeploymentAvailable(name, namespace string) {

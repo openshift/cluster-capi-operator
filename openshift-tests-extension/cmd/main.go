@@ -17,6 +17,7 @@ limitations under the License.
 package main
 
 import (
+	"context"
 	"fmt"
 	"os"
 	"strings"
@@ -69,7 +70,7 @@ func main() {
 	}
 
 	specs.AddBeforeAll(func() {
-		e2e.InitCommonVariables()
+		e2e.InitCommonVariables(context.Background())
 	})
 
 	// Auto-apply environment selectors from Ginkgo labels.

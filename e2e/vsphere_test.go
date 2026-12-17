@@ -29,6 +29,7 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
 	configv1 "github.com/openshift/api/config/v1"
+	"github.com/openshift/api/features"
 	mapiv1beta1 "github.com/openshift/api/machine/v1beta1"
 	"github.com/openshift/cluster-capi-operator/e2e/framework"
 )
@@ -39,49 +40,51 @@ const (
 	vSphereCredentialsName     = "vsphere-creds"
 )
 
-var _ = Describe("Cluster API vSphere MachineSet", Ordered, func() {
-	var vSphereMachineTemplate *vspherev1.VSphereMachineTemplate
-	var machineSet *clusterv1.MachineSet
-	var mapiMachineSpec *mapiv1beta1.VSphereMachineProviderSpec
+var _ = Describe("[sig-cluster-lifecycle][OCPFeatureGate:ClusterAPIMachineManagementVSphere] Cluster API vSphere MachineSet",
+	Ordered, platformLabel(configv1.VSpherePlatformType), Label("skip-topology:External"),
+	func() {
+		var vSphereMachineTemplate *vspherev1.VSphereMachineTemplate
+		var machineSet *clusterv1.MachineSet
+		var mapiMachineSpec *mapiv1beta1.VSphereMachineProviderSpec
 
-	BeforeAll(func() {
-		if platform != configv1.VSpherePlatformType {
-			Skip("Skipping vSphere E2E tests")
-		}
-		mapiMachineSpec = framework.GetMAPIProviderSpec[mapiv1beta1.VSphereMachineProviderSpec](ctx, cl)
-		createVSphereSecret(cl, mapiMachineSpec)
+		BeforeEach(func(ctx context.Context) {
+			if platform != configv1.VSpherePlatformType {
+				Skip("Skipping vSphere E2E tests")
+			}
+
+			if !framework.IsFeatureGateEnabled(ctx, cl, features.FeatureGateClusterAPIMachineManagementVSphere) {
+				Skip("ClusterAPIMachineManagementVSphere is not enabled")
+			}
+
+			mapiMachineSpec = framework.GetMAPIProviderSpec[mapiv1beta1.VSphereMachineProviderSpec](ctx, cl)
+			createVSphereSecret(cl, mapiMachineSpec)
+
+			DeferCleanup(func(ctx context.Context) {
+				framework.DeleteMachineSets(ctx, cl, machineSet)
+				framework.WaitForMachineSetsDeleted(machineSet)
+				framework.DeleteObjects(ctx, cl, vSphereMachineTemplate)
+			})
+		})
+
+		It("should be able to run a machine", func() {
+			vSphereMachineTemplate = createVSphereMachineTemplate(cl, mapiMachineSpec)
+
+			machineSet = framework.CreateMachineSet(ctx, cl, framework.NewMachineSetParams(
+				"vsphere-machineset",
+				clusterName,
+				"",
+				1,
+				clusterv1.ContractVersionedObjectReference{
+					Kind:     "VSphereMachineTemplate",
+					APIGroup: infraAPIGroup,
+					Name:     vSphereMachineTemplateName,
+				},
+				"worker-user-data",
+			))
+
+			framework.WaitForMachineSet(ctx, cl, machineSet.Name, machineSet.Namespace, framework.WaitLong)
+		})
 	})
-
-	AfterEach(func() {
-		if platform != configv1.VSpherePlatformType {
-			// Because AfterEach always runs, even when tests are skipped, we have to
-			// explicitly skip it here for other platforms.
-			Skip("Skipping vSphere E2E tests")
-		}
-		framework.DeleteMachineSets(ctx, cl, machineSet)
-		framework.WaitForMachineSetsDeleted(machineSet)
-		framework.DeleteObjects(ctx, cl, vSphereMachineTemplate)
-	})
-
-	It("should be able to run a machine", func() {
-		vSphereMachineTemplate = createVSphereMachineTemplate(cl, mapiMachineSpec)
-
-		machineSet = framework.CreateMachineSet(ctx, cl, framework.NewMachineSetParams(
-			"vsphere-machineset",
-			clusterName,
-			"",
-			1,
-			clusterv1.ContractVersionedObjectReference{
-				Kind:     "VSphereMachineTemplate",
-				APIGroup: infraAPIGroup,
-				Name:     vSphereMachineTemplateName,
-			},
-			"worker-user-data",
-		))
-
-		framework.WaitForMachineSet(ctx, cl, machineSet.Name, machineSet.Namespace, framework.WaitLong)
-	})
-})
 
 func createVSphereSecret(cl client.Client, mapiProviderSpec *mapiv1beta1.VSphereMachineProviderSpec) {
 	GinkgoHelper()

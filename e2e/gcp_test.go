@@ -27,6 +27,7 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
 	configv1 "github.com/openshift/api/config/v1"
+	"github.com/openshift/api/features"
 	mapiv1beta1 "github.com/openshift/api/machine/v1beta1"
 	"github.com/openshift/cluster-capi-operator/e2e/framework"
 )
@@ -35,48 +36,50 @@ const (
 	gcpMachineTemplateName = "gcp-machine-template"
 )
 
-var _ = Describe("Cluster API GCP MachineSet", Ordered, func() {
-	var gcpMachineTemplate *gcpv1.GCPMachineTemplate
-	var machineSet *clusterv1.MachineSet
-	var mapiMachineSpec *mapiv1beta1.GCPMachineProviderSpec
+var _ = Describe("[sig-cluster-lifecycle][OCPFeatureGate:ClusterAPIMachineManagementGCP] Cluster API GCP MachineSet",
+	Ordered, platformLabel(configv1.GCPPlatformType), Label("skip-topology:External"),
+	func() {
+		var gcpMachineTemplate *gcpv1.GCPMachineTemplate
+		var machineSet *clusterv1.MachineSet
+		var mapiMachineSpec *mapiv1beta1.GCPMachineProviderSpec
 
-	BeforeAll(func() {
-		if platform != configv1.GCPPlatformType {
-			Skip("Skipping GCP E2E tests")
-		}
-		mapiMachineSpec = framework.GetMAPIProviderSpec[mapiv1beta1.GCPMachineProviderSpec](ctx, cl)
+		BeforeEach(func(ctx context.Context) {
+			if platform != configv1.GCPPlatformType {
+				Skip("Skipping GCP E2E tests")
+			}
+
+			if !framework.IsFeatureGateEnabled(ctx, cl, features.FeatureGateClusterAPIMachineManagementGCP) {
+				Skip("ClusterAPIMachineManagementGCP is not enabled")
+			}
+
+			mapiMachineSpec = framework.GetMAPIProviderSpec[mapiv1beta1.GCPMachineProviderSpec](ctx, cl)
+
+			DeferCleanup(func(ctx context.Context) {
+				framework.DeleteMachineSets(ctx, cl, machineSet)
+				framework.WaitForMachineSetsDeleted(machineSet)
+				framework.DeleteObjects(ctx, cl, gcpMachineTemplate)
+			})
+		})
+
+		It("should be able to run a machine", func() {
+			gcpMachineTemplate = createGCPMachineTemplate(ctx, cl, mapiMachineSpec)
+
+			machineSet = framework.CreateMachineSet(ctx, cl, framework.NewMachineSetParams(
+				"gcp-machineset",
+				clusterName,
+				mapiMachineSpec.Zone,
+				1,
+				clusterv1.ContractVersionedObjectReference{
+					Kind:     "GCPMachineTemplate",
+					APIGroup: infraAPIGroup,
+					Name:     gcpMachineTemplateName,
+				},
+				"worker-user-data",
+			))
+
+			framework.WaitForMachineSet(ctx, cl, machineSet.Name, machineSet.Namespace, framework.WaitLong)
+		})
 	})
-
-	AfterEach(func() {
-		if platform != configv1.GCPPlatformType {
-			// Because AfterEach always runs, even when tests are skipped, we have to
-			// explicitly skip it here for other platforms.
-			Skip("Skipping GCP E2E tests")
-		}
-		framework.DeleteMachineSets(ctx, cl, machineSet)
-		framework.WaitForMachineSetsDeleted(machineSet)
-		framework.DeleteObjects(ctx, cl, gcpMachineTemplate)
-	})
-
-	It("should be able to run a machine", func() {
-		gcpMachineTemplate = createGCPMachineTemplate(ctx, cl, mapiMachineSpec)
-
-		machineSet = framework.CreateMachineSet(ctx, cl, framework.NewMachineSetParams(
-			"gcp-machineset",
-			clusterName,
-			mapiMachineSpec.Zone,
-			1,
-			clusterv1.ContractVersionedObjectReference{
-				Kind:     "GCPMachineTemplate",
-				APIGroup: infraAPIGroup,
-				Name:     gcpMachineTemplateName,
-			},
-			"worker-user-data",
-		))
-
-		framework.WaitForMachineSet(ctx, cl, machineSet.Name, machineSet.Namespace, framework.WaitLong)
-	})
-})
 
 func createGCPMachineTemplate(ctx context.Context, cl client.Client, mapiProviderSpec *mapiv1beta1.GCPMachineProviderSpec) *gcpv1.GCPMachineTemplate {
 	GinkgoHelper()

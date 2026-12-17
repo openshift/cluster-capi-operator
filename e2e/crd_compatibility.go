@@ -129,12 +129,11 @@ func isTerminalPod(pod corev1.Pod) bool {
 	return pod.Status.Phase == corev1.PodSucceeded || pod.Status.Phase == corev1.PodFailed
 }
 
-var _ = Describe("[sig-cluster-lifecycle][OCPFeatureGate:CRDCompatibilityRequirementOperator] CRD Compatibility Checker", Ordered, func() {
-	BeforeAll(func() {
+var _ = Describe("[sig-cluster-lifecycle][OCPFeatureGate:CRDCompatibilityRequirementOperator] CRD Compatibility Checker", func() {
+	BeforeEach(func() {
 		if !framework.IsFeatureGateEnabled(ctx, cl, features.FeatureGateCRDCompatibilityRequirementOperator) {
 			Skip("Feature gate CRDCompatibilityRequirementOperator is not enabled.")
 		}
-
 	})
 
 	Context("Deployment health", func() {

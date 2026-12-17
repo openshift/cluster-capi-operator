@@ -15,6 +15,7 @@
 package e2e
 
 import (
+	"context"
 	"encoding/json"
 	"fmt"
 
@@ -24,6 +25,7 @@ import (
 	"github.com/openshift/api/features"
 	mapiv1beta1 "github.com/openshift/api/machine/v1beta1"
 	mapiframework "github.com/openshift/cluster-api-actuator-pkg/pkg/framework"
+	"github.com/openshift/cluster-capi-operator/e2e/framework"
 	capiframework "github.com/openshift/cluster-capi-operator/e2e/framework"
 	corev1 "k8s.io/api/core/v1"
 	"k8s.io/apimachinery/pkg/runtime"
@@ -52,237 +54,240 @@ const (
 	vapCAPIForbiddenFieldMessage = "spec.%s is a forbidden field"
 )
 
-var _ = Describe("[sig-cluster-lifecycle][OCPFeatureGate:MachineAPIMigration] MAPI Machine VAP Tests", Ordered, func() {
-	BeforeAll(func() {
-		if platform != configv1.AWSPlatformType {
-			Skip(fmt.Sprintf("Skipping tests on %s, this is only supported on AWS", platform))
-		}
+var _ = Describe("[sig-cluster-lifecycle][OCPFeatureGate:MachineAPIMigrationAWS] MAPI Machine VAP Tests",
+	Ordered, Label("Serial"),
+	platformLabel(configv1.AWSPlatformType), Label("skip-topology:External"),
+	func() {
+		BeforeEach(func(ctx context.Context) {
+			if platform != configv1.AWSPlatformType {
+				Skip(fmt.Sprintf("Skipping tests on %s, this is only supported on AWS", platform))
+			}
 
-		if !capiframework.IsFeatureGateEnabled(ctx, cl, features.FeatureGateMachineAPIMigration) {
-			Skip("Skipping, this feature is only supported on MachineAPIMigration enabled clusters")
-		}
-	})
+			if !framework.IsFeatureGateEnabled(ctx, cl, features.FeatureGateMachineAPIMigrationAWS) {
+				Skip("Skipping, this feature is only supported on MachineAPIMigration enabled clusters")
+			}
+		})
 
-	Describe("VAP: machine-api-machine-vap enforcement", Ordered, func() {
-		var testMachineName string
-		var testMAPIMachine *mapiv1beta1.Machine
-		var testCAPIMachine *clusterv1.Machine
+		Describe("VAP: machine-api-machine-vap enforcement", Ordered, func() {
+			var testMachineName string
+			var testMAPIMachine *mapiv1beta1.Machine
+			var testCAPIMachine *clusterv1.Machine
 
-		BeforeAll(func() {
-			testMachineName = generateName("machine-vap-capi-auth-")
-			// Create a MAPI machine with ClusterAPI authority to trigger VAP enforcement
-			testMAPIMachine = createMAPIMachineWithAuthority(ctx, cl, testMachineName, mapiv1beta1.MachineAuthorityClusterAPI)
+			BeforeAll(func() {
+				testMachineName = generateName("machine-vap-capi-auth-")
+				// Create a MAPI machine with ClusterAPI authority to trigger VAP enforcement
+				testMAPIMachine = createMAPIMachineWithAuthority(ctx, cl, testMachineName, mapiv1beta1.MachineAuthorityClusterAPI)
 
-			// The VAP requires a matching CAPI machine as parameter
-			testCAPIMachine = capiframework.GetMachineWithRetry(testMachineName, capiframework.CAPINamespace)
+				// The VAP requires a matching CAPI machine as parameter
+				testCAPIMachine = capiframework.GetMachineWithRetry(testMachineName, capiframework.CAPINamespace)
 
-			// Wait until VAP match conditions are met
-			Eventually(komega.Object(testMAPIMachine), capiframework.WaitMedium, capiframework.RetryMedium).Should(
-				WithTransform(func(m *mapiv1beta1.Machine) mapiv1beta1.MachineAuthority {
-					return m.Status.AuthoritativeAPI
-				}, Equal(mapiv1beta1.MachineAuthorityClusterAPI)),
-				"VAP requires status.authoritativeAPI=Cluster API before enforcement",
-			)
-
-			DeferCleanup(func() {
-				By("Cleaning up machine resources")
-				cleanupMachineResources(
-					ctx,
-					cl,
-					[]*clusterv1.Machine{testCAPIMachine},
-					[]*mapiv1beta1.Machine{testMAPIMachine},
+				// Wait until VAP match conditions are met
+				Eventually(komega.Object(testMAPIMachine), capiframework.WaitMedium, capiframework.RetryMedium).Should(
+					WithTransform(func(m *mapiv1beta1.Machine) mapiv1beta1.MachineAuthority {
+						return m.Status.AuthoritativeAPI
+					}, Equal(mapiv1beta1.MachineAuthorityClusterAPI)),
+					"VAP requires status.authoritativeAPI=Cluster API before enforcement",
 				)
-			})
-		})
 
-		Context("spec field restrictions", func() {
-			It("should prevent updating spec.providerID", func() {
-				verifyUpdatePrevented(testMAPIMachine, func() {
-					providerIDValue := testProviderID
-					testMAPIMachine.Spec.ProviderID = &providerIDValue
-				}, vapSpecLockedMessage)
-			})
-
-			It("should prevent updating spec.taints", func() {
-				verifyUpdatePrevented(testMAPIMachine, func() {
-					testMAPIMachine.Spec.Taints = []corev1.Taint{{
-						Key:    "test-taint",
-						Value:  testTaintValue,
-						Effect: corev1.TaintEffectNoSchedule,
-					}}
-				}, vapSpecLockedMessage)
-			})
-
-			It("should prevent updating spec.metadata", func() {
-				verifyUpdatePrevented(testMAPIMachine, func() {
-					if testMAPIMachine.Spec.ObjectMeta.Labels == nil {
-						testMAPIMachine.Spec.ObjectMeta.Labels = make(map[string]string)
-					}
-					testMAPIMachine.Spec.ObjectMeta.Labels["test-spec-label"] = testLabelValue
-				}, vapSpecLockedMessage)
-			})
-		})
-
-		Context("protected label restrictions", func() {
-			It("should prevent modifying machine.openshift.io/* labels", func() {
-				verifyUpdatePrevented(testMAPIMachine, func() {
-					if testMAPIMachine.Labels == nil {
-						testMAPIMachine.Labels = make(map[string]string)
-					}
-					testMAPIMachine.Labels["machine.openshift.io/test-label"] = testLabelValue
-				}, vapProtectedLabelMessage)
-			})
-
-			It("should allow modifying non-protected labels", func() {
-				verifyUpdateAllowed(testMAPIMachine, func() {
-					if testMAPIMachine.Labels == nil {
-						testMAPIMachine.Labels = make(map[string]string)
-					}
-					testMAPIMachine.Labels["test-label"] = "allowed-value"
+				DeferCleanup(func() {
+					By("Cleaning up machine resources")
+					cleanupMachineResources(
+						ctx,
+						cl,
+						[]*clusterv1.Machine{testCAPIMachine},
+						[]*mapiv1beta1.Machine{testMAPIMachine},
+					)
 				})
 			})
-		})
 
-		Context("protected annotation restrictions", func() {
-			It("should prevent modifying machine.openshift.io/* annotations", func() {
-				verifyUpdatePrevented(testMAPIMachine, func() {
-					if testMAPIMachine.Annotations == nil {
-						testMAPIMachine.Annotations = make(map[string]string)
-					}
-					testMAPIMachine.Annotations["machine.openshift.io/test-annotation"] = "test-value"
-				}, vapProtectedAnnotationMessage)
-			})
-
-			It("should allow modifying non-protected annotations", func() {
-				verifyUpdateAllowed(testMAPIMachine, func() {
-					if testMAPIMachine.Annotations == nil {
-						testMAPIMachine.Annotations = make(map[string]string)
-					}
-					testMAPIMachine.Annotations["test-annotation"] = "allowed-value"
+			Context("spec field restrictions", func() {
+				It("should prevent updating spec.providerID", func() {
+					verifyUpdatePrevented(testMAPIMachine, func() {
+						providerIDValue := testProviderID
+						testMAPIMachine.Spec.ProviderID = &providerIDValue
+					}, vapSpecLockedMessage)
 				})
-			})
-		})
 
-		Context("AWS provider spec field restrictions", func() {
-			It("should prevent updating providerSpec.instanceType", func() {
-				verifyAWSProviderSpecUpdatePrevented(testMAPIMachine, "instanceType", func(providerSpec *mapiv1beta1.AWSMachineProviderConfig) {
-					providerSpec.InstanceType = testInstanceType
-				}, vapSpecLockedMessage)
-			})
-
-			It("should prevent updating providerSpec.amiID", func() {
-				verifyAWSProviderSpecUpdatePrevented(testMAPIMachine, "amiID", func(providerSpec *mapiv1beta1.AWSMachineProviderConfig) {
-					amiID := testAMIID
-					if providerSpec.AMI.ID == nil {
-						providerSpec.AMI.ID = &amiID
-					} else {
-						*providerSpec.AMI.ID = amiID
-					}
-				}, vapSpecLockedMessage)
-			})
-
-			It("should prevent updating providerSpec.availabilityZone", func() {
-				verifyAWSProviderSpecUpdatePrevented(testMAPIMachine, "availabilityZone", func(providerSpec *mapiv1beta1.AWSMachineProviderConfig) {
-					providerSpec.Placement.AvailabilityZone = providerSpec.Placement.AvailabilityZone + "-changed"
-				}, vapSpecLockedMessage)
-			})
-
-			It("should prevent updating providerSpec.subnetID", func() {
-				verifyAWSProviderSpecUpdatePrevented(testMAPIMachine, "subnetID", func(providerSpec *mapiv1beta1.AWSMachineProviderConfig) {
-					subnetID := testSubnetID
-					providerSpec.Subnet = mapiv1beta1.AWSResourceReference{
-						ID: &subnetID,
-					}
-				}, vapSpecLockedMessage)
-			})
-
-			It("should prevent updating providerSpec.securityGroups", func() {
-				verifyAWSProviderSpecUpdatePrevented(testMAPIMachine, "securityGroups", func(providerSpec *mapiv1beta1.AWSMachineProviderConfig) {
-					sgID := testSecurityGroupID
-					providerSpec.SecurityGroups = []mapiv1beta1.AWSResourceReference{{
-						ID: &sgID,
-					}}
-				}, vapSpecLockedMessage)
-			})
-
-			It("should prevent updating providerSpec.tags", func() {
-				verifyAWSProviderSpecUpdatePrevented(testMAPIMachine, "tags", func(providerSpec *mapiv1beta1.AWSMachineProviderConfig) {
-					providerSpec.Tags = []mapiv1beta1.TagSpecification{{
-						Name:  "test-key",
-						Value: "test-value",
-					}}
-				}, vapSpecLockedMessage)
-			})
-
-			It("should prevent updating providerSpec.capacityReservationId", func() {
-				verifyAWSProviderSpecUpdatePrevented(testMAPIMachine, "capacityReservationId", func(providerSpec *mapiv1beta1.AWSMachineProviderConfig) {
-					providerSpec.CapacityReservationID = testCapacityReservationID
-				}, vapSpecLockedMessage)
-			})
-		})
-
-		Context("VAP match conditions verification", func() {
-			It("should not apply VAP when authoritativeAPI is MachineAPI", func() {
-				verifyVAPNotAppliedForMachineAPIAuthority()
-			})
-		})
-	})
-
-	Describe("CAPI Machine VAP: openshift-cluster-api-prevent-setting-of-capi-fields-unsupported-by-mapi enforcement", Ordered, func() {
-		var testMachineName string
-		var testMAPIMachine *mapiv1beta1.Machine
-		var testCAPIMachine *clusterv1.Machine
-
-		BeforeAll(func() {
-			testMachineName = generateName("machine-vap-capi-forbidden-")
-			// Create a MAPI machine with ClusterAPI authority to trigger CAPI machine creation
-			testMAPIMachine = createMAPIMachineWithAuthority(ctx, cl, testMachineName, mapiv1beta1.MachineAuthorityClusterAPI)
-
-			// Get the corresponding CAPI machine from openshift-cluster-api namespace
-			testCAPIMachine = capiframework.GetMachineWithRetry(testMachineName, capiframework.CAPINamespace)
-
-			// Wait until VAP match conditions are met
-			Eventually(komega.Object(testMAPIMachine), capiframework.WaitMedium, capiframework.RetryMedium).Should(
-				WithTransform(func(m *mapiv1beta1.Machine) mapiv1beta1.MachineAuthority {
-					return m.Status.AuthoritativeAPI
-				}, Equal(mapiv1beta1.MachineAuthorityClusterAPI)),
-				"VAP requires status.authoritativeAPI=Cluster API before enforcement",
-			)
-
-			DeferCleanup(func() {
-				By("Cleaning up machine resources")
-				cleanupMachineResources(
-					ctx,
-					cl,
-					[]*clusterv1.Machine{testCAPIMachine},
-					[]*mapiv1beta1.Machine{testMAPIMachine},
-				)
-			})
-		})
-
-		Context("forbidden CAPI field restrictions", func() {
-			It("should prevent updating spec.version", func() {
-				verifyCAPIUpdatePrevented(testCAPIMachine, func() {
-					testCAPIMachine.Spec.Version = "v1"
-				}, fmt.Sprintf(vapCAPIForbiddenFieldMessage, "version"))
-			})
-
-			It("should prevent updating spec.readinessGates[0].conditionType", func() {
-				verifyCAPIUpdatePrevented(testCAPIMachine, func() {
-					if len(testCAPIMachine.Spec.ReadinessGates) > 0 {
-						// Try to modify existing readinessGates[0].conditionType
-						testCAPIMachine.Spec.ReadinessGates[0].ConditionType = "test-condition"
-					} else {
-						// If readinessGates doesn't exist or is empty, try to add one
-						testCAPIMachine.Spec.ReadinessGates = []clusterv1.MachineReadinessGate{{
-							ConditionType: "test-condition",
+				It("should prevent updating spec.taints", func() {
+					verifyUpdatePrevented(testMAPIMachine, func() {
+						testMAPIMachine.Spec.Taints = []corev1.Taint{{
+							Key:    "test-taint",
+							Value:  testTaintValue,
+							Effect: corev1.TaintEffectNoSchedule,
 						}}
-					}
-				}, fmt.Sprintf(vapCAPIForbiddenFieldMessage, "readinessGates"))
+					}, vapSpecLockedMessage)
+				})
+
+				It("should prevent updating spec.metadata", func() {
+					verifyUpdatePrevented(testMAPIMachine, func() {
+						if testMAPIMachine.Spec.ObjectMeta.Labels == nil {
+							testMAPIMachine.Spec.ObjectMeta.Labels = make(map[string]string)
+						}
+						testMAPIMachine.Spec.ObjectMeta.Labels["test-spec-label"] = testLabelValue
+					}, vapSpecLockedMessage)
+				})
+			})
+
+			Context("protected label restrictions", func() {
+				It("should prevent modifying machine.openshift.io/* labels", func() {
+					verifyUpdatePrevented(testMAPIMachine, func() {
+						if testMAPIMachine.Labels == nil {
+							testMAPIMachine.Labels = make(map[string]string)
+						}
+						testMAPIMachine.Labels["machine.openshift.io/test-label"] = testLabelValue
+					}, vapProtectedLabelMessage)
+				})
+
+				It("should allow modifying non-protected labels", func() {
+					verifyUpdateAllowed(testMAPIMachine, func() {
+						if testMAPIMachine.Labels == nil {
+							testMAPIMachine.Labels = make(map[string]string)
+						}
+						testMAPIMachine.Labels["test-label"] = "allowed-value"
+					})
+				})
+			})
+
+			Context("protected annotation restrictions", func() {
+				It("should prevent modifying machine.openshift.io/* annotations", func() {
+					verifyUpdatePrevented(testMAPIMachine, func() {
+						if testMAPIMachine.Annotations == nil {
+							testMAPIMachine.Annotations = make(map[string]string)
+						}
+						testMAPIMachine.Annotations["machine.openshift.io/test-annotation"] = "test-value"
+					}, vapProtectedAnnotationMessage)
+				})
+
+				It("should allow modifying non-protected annotations", func() {
+					verifyUpdateAllowed(testMAPIMachine, func() {
+						if testMAPIMachine.Annotations == nil {
+							testMAPIMachine.Annotations = make(map[string]string)
+						}
+						testMAPIMachine.Annotations["test-annotation"] = "allowed-value"
+					})
+				})
+			})
+
+			Context("AWS provider spec field restrictions", func() {
+				It("should prevent updating providerSpec.instanceType", func() {
+					verifyAWSProviderSpecUpdatePrevented(testMAPIMachine, "instanceType", func(providerSpec *mapiv1beta1.AWSMachineProviderConfig) {
+						providerSpec.InstanceType = testInstanceType
+					}, vapSpecLockedMessage)
+				})
+
+				It("should prevent updating providerSpec.amiID", func() {
+					verifyAWSProviderSpecUpdatePrevented(testMAPIMachine, "amiID", func(providerSpec *mapiv1beta1.AWSMachineProviderConfig) {
+						amiID := testAMIID
+						if providerSpec.AMI.ID == nil {
+							providerSpec.AMI.ID = &amiID
+						} else {
+							*providerSpec.AMI.ID = amiID
+						}
+					}, vapSpecLockedMessage)
+				})
+
+				It("should prevent updating providerSpec.availabilityZone", func() {
+					verifyAWSProviderSpecUpdatePrevented(testMAPIMachine, "availabilityZone", func(providerSpec *mapiv1beta1.AWSMachineProviderConfig) {
+						providerSpec.Placement.AvailabilityZone = providerSpec.Placement.AvailabilityZone + "-changed"
+					}, vapSpecLockedMessage)
+				})
+
+				It("should prevent updating providerSpec.subnetID", func() {
+					verifyAWSProviderSpecUpdatePrevented(testMAPIMachine, "subnetID", func(providerSpec *mapiv1beta1.AWSMachineProviderConfig) {
+						subnetID := testSubnetID
+						providerSpec.Subnet = mapiv1beta1.AWSResourceReference{
+							ID: &subnetID,
+						}
+					}, vapSpecLockedMessage)
+				})
+
+				It("should prevent updating providerSpec.securityGroups", func() {
+					verifyAWSProviderSpecUpdatePrevented(testMAPIMachine, "securityGroups", func(providerSpec *mapiv1beta1.AWSMachineProviderConfig) {
+						sgID := testSecurityGroupID
+						providerSpec.SecurityGroups = []mapiv1beta1.AWSResourceReference{{
+							ID: &sgID,
+						}}
+					}, vapSpecLockedMessage)
+				})
+
+				It("should prevent updating providerSpec.tags", func() {
+					verifyAWSProviderSpecUpdatePrevented(testMAPIMachine, "tags", func(providerSpec *mapiv1beta1.AWSMachineProviderConfig) {
+						providerSpec.Tags = []mapiv1beta1.TagSpecification{{
+							Name:  "test-key",
+							Value: "test-value",
+						}}
+					}, vapSpecLockedMessage)
+				})
+
+				It("should prevent updating providerSpec.capacityReservationId", func() {
+					verifyAWSProviderSpecUpdatePrevented(testMAPIMachine, "capacityReservationId", func(providerSpec *mapiv1beta1.AWSMachineProviderConfig) {
+						providerSpec.CapacityReservationID = testCapacityReservationID
+					}, vapSpecLockedMessage)
+				})
+			})
+
+			Context("VAP match conditions verification", func() {
+				It("should not apply VAP when authoritativeAPI is MachineAPI", func() {
+					verifyVAPNotAppliedForMachineAPIAuthority()
+				})
+			})
+		})
+
+		Describe("CAPI Machine VAP: openshift-cluster-api-prevent-setting-of-capi-fields-unsupported-by-mapi enforcement", Ordered, func() {
+			var testMachineName string
+			var testMAPIMachine *mapiv1beta1.Machine
+			var testCAPIMachine *clusterv1.Machine
+
+			BeforeAll(func() {
+				testMachineName = generateName("machine-vap-capi-forbidden-")
+				// Create a MAPI machine with ClusterAPI authority to trigger CAPI machine creation
+				testMAPIMachine = createMAPIMachineWithAuthority(ctx, cl, testMachineName, mapiv1beta1.MachineAuthorityClusterAPI)
+
+				// Get the corresponding CAPI machine from openshift-cluster-api namespace
+				testCAPIMachine = capiframework.GetMachineWithRetry(testMachineName, capiframework.CAPINamespace)
+
+				// Wait until VAP match conditions are met
+				Eventually(komega.Object(testMAPIMachine), capiframework.WaitMedium, capiframework.RetryMedium).Should(
+					WithTransform(func(m *mapiv1beta1.Machine) mapiv1beta1.MachineAuthority {
+						return m.Status.AuthoritativeAPI
+					}, Equal(mapiv1beta1.MachineAuthorityClusterAPI)),
+					"VAP requires status.authoritativeAPI=Cluster API before enforcement",
+				)
+
+				DeferCleanup(func() {
+					By("Cleaning up machine resources")
+					cleanupMachineResources(
+						ctx,
+						cl,
+						[]*clusterv1.Machine{testCAPIMachine},
+						[]*mapiv1beta1.Machine{testMAPIMachine},
+					)
+				})
+			})
+
+			Context("forbidden CAPI field restrictions", func() {
+				It("should prevent updating spec.version", func() {
+					verifyCAPIUpdatePrevented(testCAPIMachine, func() {
+						testCAPIMachine.Spec.Version = "v1"
+					}, fmt.Sprintf(vapCAPIForbiddenFieldMessage, "version"))
+				})
+
+				It("should prevent updating spec.readinessGates[0].conditionType", func() {
+					verifyCAPIUpdatePrevented(testCAPIMachine, func() {
+						if len(testCAPIMachine.Spec.ReadinessGates) > 0 {
+							// Try to modify existing readinessGates[0].conditionType
+							testCAPIMachine.Spec.ReadinessGates[0].ConditionType = "test-condition"
+						} else {
+							// If readinessGates doesn't exist or is empty, try to add one
+							testCAPIMachine.Spec.ReadinessGates = []clusterv1.MachineReadinessGate{{
+								ConditionType: "test-condition",
+							}}
+						}
+					}, fmt.Sprintf(vapCAPIForbiddenFieldMessage, "readinessGates"))
+				})
 			})
 		})
 	})
-})
 
 // verifyUpdatePrevented verifies that a machine update is prevented by VAP.
 func verifyUpdatePrevented(machine *mapiv1beta1.Machine, updateFunc func(), expectedError string) {

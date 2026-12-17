@@ -22,8 +22,8 @@ import (
 	"github.com/openshift/cluster-capi-operator/e2e/framework"
 )
 
-var _ = Describe("[OTP][Jira:OCPCLOUD][OCPFeatureGate:ClusterAPIMachineManagementVSphere][sig-cluster-lifecycle] Cluster API Secret Sync",
-	Label("platform:vsphere"),
+var _ = Describe("[OCPFeatureGate:ClusterAPIMachineManagementVSphere][sig-cluster-lifecycle] Cluster API Secret Sync",
+	platformLabel(configv1.VSpherePlatformType),
 	func() {
 		BeforeEach(func() {
 			if platform != configv1.VSpherePlatformType {
@@ -34,5 +34,5 @@ var _ = Describe("[OTP][Jira:OCPCLOUD][OCPFeatureGate:ClusterAPIMachineManagemen
 			}
 		})
 
-		It("should re-sync worker-user-data secret after deletion", Label("Disruptive"), Label("Lifecycle:informing"), secretSyncTest)
+		It("should re-sync worker-user-data secret after deletion", Label("Serial"), Label("Lifecycle:informing"), secretSyncTest)
 	})

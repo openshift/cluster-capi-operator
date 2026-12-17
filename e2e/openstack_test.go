@@ -19,6 +19,7 @@ import (
 
 	"github.com/onsi/gomega/format"
 	configv1 "github.com/openshift/api/config/v1"
+	"github.com/openshift/api/features"
 	mapiv1alpha1 "github.com/openshift/api/machine/v1alpha1"
 	"github.com/openshift/cluster-capi-operator/e2e/framework"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
@@ -36,51 +37,54 @@ const (
 	openStackMachineTemplateName = "openstack-machine-template"
 )
 
-var _ = Describe("Cluster API OpenStack MachineSet", Ordered, func() {
-	var (
-		machineSet               *clusterv1.MachineSet
-		mapiMachineSpec          *mapiv1alpha1.OpenstackProviderSpec
-		openStackMachineTemplate *openstackv1.OpenStackMachineTemplate
-	)
+var _ = Describe("[sig-cluster-lifecycle][OCPFeatureGate:ClusterAPIMachineManagementOpenStack] Cluster API OpenStack MachineSet",
+	// No platformLabel: origin reports OpenStack as "none", which no OTE
+	// --platform value matches; the BeforeEach runtime Skip gates instead.
+	Ordered, Label("skip-topology:External"),
+	func() {
+		var (
+			machineSet               *clusterv1.MachineSet
+			mapiMachineSpec          *mapiv1alpha1.OpenstackProviderSpec
+			openStackMachineTemplate *openstackv1.OpenStackMachineTemplate
+		)
 
-	BeforeAll(func() {
-		if platform != configv1.OpenStackPlatformType {
-			Skip("Skipping OpenStack E2E tests")
-		}
-		mapiMachineSpec = framework.GetMAPIProviderSpec[mapiv1alpha1.OpenstackProviderSpec](ctx, cl)
+		BeforeEach(func(ctx context.Context) {
+			if platform != configv1.OpenStackPlatformType {
+				Skip("Skipping OpenStack E2E tests")
+			}
+
+			if !framework.IsFeatureGateEnabled(ctx, cl, features.FeatureGateClusterAPIMachineManagementOpenStack) {
+				Skip("ClusterAPIMachineManagementOpenStack is not enabled")
+			}
+
+			mapiMachineSpec = framework.GetMAPIProviderSpec[mapiv1alpha1.OpenstackProviderSpec](ctx, cl)
+
+			DeferCleanup(func(ctx context.Context) {
+				framework.DeleteMachineSets(ctx, cl, machineSet)
+				framework.WaitForMachineSetsDeleted(machineSet)
+				framework.DeleteObjects(ctx, cl, openStackMachineTemplate)
+			})
+		})
+
+		It("should be able to run a machine with implicit cluster default network", func() {
+			openStackMachineTemplate = createOpenStackMachineTemplate(ctx, cl, mapiMachineSpec)
+
+			machineSet = framework.CreateMachineSet(ctx, cl, framework.NewMachineSetParams(
+				"openstack-machineset",
+				clusterName,
+				"",
+				1,
+				clusterv1.ContractVersionedObjectReference{
+					Kind:     "OpenStackMachineTemplate",
+					APIGroup: infraAPIGroup,
+					Name:     openStackMachineTemplate.Name,
+				},
+				"worker-user-data",
+			))
+
+			framework.WaitForMachineSet(ctx, cl, machineSet.Name, machineSet.Namespace, framework.WaitLong)
+		})
 	})
-
-	AfterEach(func() {
-		if platform != configv1.OpenStackPlatformType {
-			// Because AfterEach always runs, even when tests are skipped, we have to
-			// explicitly skip it here for other platforms.
-			Skip("Skipping OpenStack E2E tests")
-		}
-
-		framework.DeleteMachineSets(ctx, cl, machineSet)
-		framework.WaitForMachineSetsDeleted(machineSet)
-		framework.DeleteObjects(ctx, cl, openStackMachineTemplate)
-	})
-
-	It("should be able to run a machine with implicit cluster default network", func() {
-		openStackMachineTemplate = createOpenStackMachineTemplate(ctx, cl, mapiMachineSpec)
-
-		machineSet = framework.CreateMachineSet(ctx, cl, framework.NewMachineSetParams(
-			"openstack-machineset",
-			clusterName,
-			"",
-			1,
-			clusterv1.ContractVersionedObjectReference{
-				Kind:     "OpenStackMachineTemplate",
-				APIGroup: infraAPIGroup,
-				Name:     openStackMachineTemplate.Name,
-			},
-			"worker-user-data",
-		))
-
-		framework.WaitForMachineSet(ctx, cl, machineSet.Name, machineSet.Namespace, framework.WaitLong)
-	})
-})
 
 func createOpenStackMachineTemplate(ctx context.Context, cl client.Client, mapiProviderSpec *mapiv1alpha1.OpenstackProviderSpec) *openstackv1.OpenStackMachineTemplate {
 	GinkgoHelper()

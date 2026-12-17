@@ -87,11 +87,10 @@ func createCAPIMachineSet(ctx context.Context, cl client.Client, replicas int32,
 	return machineSet
 }
 
-// createMAPIMachineSetWithAuthoritativeAPI creates a MAPI MachineSet with specified authoritativeAPI and waits for the CAPI mirror to be created.
-func createMAPIMachineSetWithAuthoritativeAPI(ctx context.Context, cl client.Client, replicas int, machineSetName string, machineSetAuthority mapiv1beta1.MachineAuthority, machineAuthority mapiv1beta1.MachineAuthority) *mapiv1beta1.MachineSet {
+// buildMAPIMachineSetParams builds a MachineSetParams for a test MAPI MachineSet with the specified authoritativeAPI.
+func buildMAPIMachineSetParams(ctx context.Context, cl client.Client, replicas int, machineSetName string, machineSetAuthority mapiv1beta1.MachineAuthority, machineAuthority mapiv1beta1.MachineAuthority) mapiframework.MachineSetParams {
 	GinkgoHelper()
 
-	By(fmt.Sprintf("Creating MAPI MachineSet with spec.authoritativeAPI: %s, spec.template.spec.authoritativeAPI: %s, replicas=%d", machineSetAuthority, machineAuthority, replicas))
 	machineSetParams := mapiframework.BuildMachineSetParams(ctx, cl, replicas)
 	machineSetParams.Name = machineSetName
 	machineSetParams.Labels[mapiframework.MachineSetKey] = machineSetName
@@ -99,6 +98,15 @@ func createMAPIMachineSetWithAuthoritativeAPI(ctx context.Context, cl client.Cli
 	machineSetParams.MachineAuthoritativeAPI = machineAuthority
 	// Remove taints as CAPI MachineSets don't support them yet. This is a known limitation tracked in https://issues.redhat.com/browse/OCPCLOUD-2861
 	machineSetParams.Taints = []corev1.Taint{}
+	return machineSetParams
+}
+
+// createMAPIMachineSetWithAuthoritativeAPI creates a MAPI MachineSet with specified authoritativeAPI and waits for the CAPI mirror to be created.
+func createMAPIMachineSetWithAuthoritativeAPI(ctx context.Context, cl client.Client, replicas int, machineSetName string, machineSetAuthority mapiv1beta1.MachineAuthority, machineAuthority mapiv1beta1.MachineAuthority) *mapiv1beta1.MachineSet {
+	GinkgoHelper()
+
+	By(fmt.Sprintf("Creating MAPI MachineSet with spec.authoritativeAPI: %s, spec.template.spec.authoritativeAPI: %s, replicas=%d", machineSetAuthority, machineAuthority, replicas))
+	machineSetParams := buildMAPIMachineSetParams(ctx, cl, replicas, machineSetName, machineSetAuthority, machineAuthority)
 	mapiMachineSet, err := mapiframework.CreateMachineSet(cl, machineSetParams)
 	Expect(err).ToNot(HaveOccurred(), "MAPI MachineSet %s creation should succeed", machineSetName)
 

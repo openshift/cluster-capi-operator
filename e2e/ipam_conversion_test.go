@@ -15,6 +15,8 @@
 package e2e
 
 import (
+	"fmt"
+
 	. "github.com/onsi/ginkgo/v2"
 	. "github.com/onsi/gomega"
 	corev1 "k8s.io/api/core/v1"
@@ -33,16 +35,36 @@ const (
 	ipamConversionWebhookName = "capi-ipam-conversion-webhook"
 )
 
-var _ = Describe("Cluster API IPAM conversion", func() {
+// IPAM CRDs are installed unconditionally - they are required by MAPI vSphere (MAPV) regardless of
+// the ClusterAPIMachineManagement feature gate state. This test can/should be removed some time after the feature
+// gate is promoted and the special-case installation logic is dropped from the CAPI manifests.
+// https://github.com/openshift/cluster-api/blob/303d9786a5017d299b6e7fc702bb92f5cb4550cf/openshift/manifests/0000_30_cluster-api_04_crd.core-cluster-api.yaml#L9
+var _ = Describe("[sig-cluster-lifecycle] Cluster API IPAM installation", Label("skip-topology:External"), func() {
 	BeforeEach(func() {
-		if IsMicroShift {
-			Skip("Cluster API is not supported on MicroShift")
-		}
 		if infra.Status.ControlPlaneTopology == configv1.ExternalTopologyMode {
 			Skip("The IPAM conversion webhook is not deployed on External topology clusters")
 		}
-		if !framework.IsFeatureGateEnabled(ctx, cl, features.FeatureGateClusterAPIOperator) {
-			Skip("ClusterAPIOperator is not enabled")
+	})
+
+	It("should have IPAM CRDs installed", Label("Lifecycle:informing"), func() {
+		ipamCRDs := []string{
+			"ipaddressclaims.ipam.cluster.x-k8s.io",
+			"ipaddresses.ipam.cluster.x-k8s.io",
+		}
+
+		for _, crdName := range ipamCRDs {
+			By(fmt.Sprintf("Checking CRD %s exists", crdName))
+			crd := &apiextensionsv1.CustomResourceDefinition{}
+			Expect(cl.Get(ctx, client.ObjectKey{Name: crdName}, crd)).To(Succeed(),
+				"CRD %s should exist", crdName)
+		}
+	})
+})
+
+var _ = Describe("[sig-cluster-lifecycle][OCPFeatureGate:ClusterAPIMachineManagement] Cluster API IPAM conversion", Label("skip-topology:External"), func() {
+	BeforeEach(func() {
+		if infra.Status.ControlPlaneTopology == configv1.ExternalTopologyMode {
+			Skip("The IPAM conversion webhook is not deployed on External topology clusters")
 		}
 		if framework.IsFeatureGateEnabled(ctx, cl, features.FeatureGateClusterAPIMachineManagement) {
 			Skip("ClusterAPIMachineManagement uses the full Cluster API conversion webhook")
