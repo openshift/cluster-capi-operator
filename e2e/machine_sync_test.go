@@ -15,6 +15,7 @@
 package e2e
 
 import (
+	"context"
 	"fmt"
 
 	. "github.com/onsi/ginkgo/v2"
@@ -31,20 +32,7 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/envtest/komega"
 )
 
-var _ = Describe("Machine Sync", Ordered, func() {
-	BeforeAll(func() {
-		switch platform {
-		case configv1.AWSPlatformType, configv1.OpenStackPlatformType:
-			// supported
-		default:
-			Skip(fmt.Sprintf("Machine sync is not supported on %s", platform))
-		}
-
-		if !framework.IsFeatureGateEnabled(ctx, cl, features.FeatureGateMachineAPIMigration) {
-			Skip("MachineAPIMigration feature gate is not enabled")
-		}
-	})
-
+func machineSyncTests() {
 	It("should synchronize a MAPI Machine to CAPI with a stable Synchronized condition", func() {
 		machineName := generateName("machine-sync-")
 		mapiMachine := createMAPIMachineWithAuthority(ctx, cl, machineName, mapiv1beta1.MachineAuthorityMachineAPI)
@@ -86,4 +74,42 @@ var _ = Describe("Machine Sync", Ordered, func() {
 				"infrastructure machine UID changed — was deleted and recreated")
 		}, "30s", "5s").Should(Succeed())
 	})
-})
+}
+
+var _ = Describe("[sig-cluster-lifecycle] Machine Sync", Label("skip-topology:External"),
+	func() {
+		Context("[OCPFeatureGate:MachineAPIMigrationAWS]",
+			Serial, Label("Serial"),
+			platformLabel(configv1.AWSPlatformType),
+			func() {
+				BeforeEach(func(ctx context.Context) {
+					if platform != configv1.AWSPlatformType {
+						Skip(fmt.Sprintf("Skipping tests on %s, this is only supported on AWS", platform))
+					}
+
+					if !framework.IsFeatureGateEnabled(ctx, cl, features.FeatureGateMachineAPIMigrationAWS) {
+						Skip("Skipping, this feature is only supported on MachineAPIMigration enabled clusters")
+					}
+				})
+
+				machineSyncTests()
+			})
+
+		// No platformLabel: origin reports OpenStack as "none", which no OTE
+		// --platform value matches; the BeforeEach runtime Skip gates instead.
+		Context("[OCPFeatureGate:MachineAPIMigrationOpenStack]",
+			Serial, Label("Serial"),
+			func() {
+				BeforeEach(func(ctx context.Context) {
+					if platform != configv1.OpenStackPlatformType {
+						Skip(fmt.Sprintf("Skipping tests on %s, this is only supported on OpenStack", platform))
+					}
+
+					if !framework.IsFeatureGateEnabled(ctx, cl, features.FeatureGateMachineAPIMigrationOpenStack) {
+						Skip("Skipping, this feature is only supported on MachineAPIMigration enabled clusters")
+					}
+				})
+
+				machineSyncTests()
+			})
+	})

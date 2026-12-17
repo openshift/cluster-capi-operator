@@ -24,6 +24,7 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
 	configv1 "github.com/openshift/api/config/v1"
+	"github.com/openshift/api/features"
 	mapiv1 "github.com/openshift/api/machine/v1"
 	"github.com/openshift/cluster-capi-operator/e2e/framework"
 
@@ -35,48 +36,52 @@ const (
 	powerVSMachineTemplateName = "powervs-machine-template"
 )
 
-var _ = Describe("Cluster API IBMPowerVS MachineSet", Ordered, func() {
-	var powerVSMachineTemplate *ibmpowervsv1.IBMPowerVSMachineTemplate
-	var machineSet *clusterv1.MachineSet
-	var mapiMachineSpec *mapiv1.PowerVSMachineProviderConfig
+var _ = Describe("[sig-cluster-lifecycle][OCPFeatureGate:ClusterAPIMachineManagementPowerVS] Cluster API IBMPowerVS MachineSet",
+	// No platformLabel: origin reports PowerVS as "none", which no OTE
+	// --platform value matches; the BeforeEach runtime Skip gates instead.
+	Ordered, Label("skip-topology:External"),
+	func() {
+		var powerVSMachineTemplate *ibmpowervsv1.IBMPowerVSMachineTemplate
+		var machineSet *clusterv1.MachineSet
+		var mapiMachineSpec *mapiv1.PowerVSMachineProviderConfig
 
-	BeforeAll(func() {
-		if platform != configv1.PowerVSPlatformType {
-			Skip("Skipping PowerVS E2E tests")
-		}
-		mapiMachineSpec = framework.GetMAPIProviderSpec[mapiv1.PowerVSMachineProviderConfig](ctx, cl)
+		BeforeEach(func(ctx context.Context) {
+			if platform != configv1.PowerVSPlatformType {
+				Skip("Skipping PowerVS E2E tests")
+			}
+
+			if !framework.IsFeatureGateEnabled(ctx, cl, features.FeatureGateClusterAPIMachineManagementPowerVS) {
+				Skip("CluserAPIMachineManagementPowerVS is not enabled")
+			}
+
+			mapiMachineSpec = framework.GetMAPIProviderSpec[mapiv1.PowerVSMachineProviderConfig](ctx, cl)
+
+			DeferCleanup(func(ctx context.Context) {
+				framework.DeleteMachineSets(ctx, cl, machineSet)
+				framework.WaitForMachineSetsDeleted(machineSet)
+				framework.DeleteObjects(ctx, cl, powerVSMachineTemplate)
+			})
+		})
+
+		It("should be able to run a machine", func() {
+			powerVSMachineTemplate = createIBMPowerVSMachineTemplate(ctx, cl, mapiMachineSpec)
+
+			machineSet = framework.CreateMachineSet(ctx, cl, framework.NewMachineSetParams(
+				"ibmpowervs-machineset",
+				clusterName,
+				"",
+				1,
+				clusterv1.ContractVersionedObjectReference{
+					Kind:     "IBMPowerVSMachineTemplate",
+					APIGroup: infraAPIGroup,
+					Name:     powerVSMachineTemplateName,
+				},
+				"worker-user-data",
+			))
+			framework.WaitForMachineSet(ctx, cl, machineSet.Name, machineSet.Namespace, framework.WaitLong)
+		})
+
 	})
-
-	AfterEach(func() {
-		if platform != configv1.PowerVSPlatformType {
-			// Because AfterEach always runs, even when tests are skipped, we have to
-			// explicitly skip it here for other platforms.
-			Skip("Skipping PowerVS E2E tests")
-		}
-		framework.DeleteMachineSets(ctx, cl, machineSet)
-		framework.WaitForMachineSetsDeleted(machineSet)
-		framework.DeleteObjects(ctx, cl, powerVSMachineTemplate)
-	})
-
-	It("should be able to run a machine", func() {
-		powerVSMachineTemplate = createIBMPowerVSMachineTemplate(ctx, cl, mapiMachineSpec)
-
-		machineSet = framework.CreateMachineSet(ctx, cl, framework.NewMachineSetParams(
-			"ibmpowervs-machineset",
-			clusterName,
-			"",
-			1,
-			clusterv1.ContractVersionedObjectReference{
-				Kind:     "IBMPowerVSMachineTemplate",
-				APIGroup: infraAPIGroup,
-				Name:     powerVSMachineTemplateName,
-			},
-			"worker-user-data",
-		))
-		framework.WaitForMachineSet(ctx, cl, machineSet.Name, machineSet.Namespace, framework.WaitLong)
-	})
-
-})
 
 func createIBMPowerVSMachineTemplate(ctx context.Context, cl client.Client, mapiProviderSpec *mapiv1.PowerVSMachineProviderConfig) *ibmpowervsv1.IBMPowerVSMachineTemplate {
 	GinkgoHelper()

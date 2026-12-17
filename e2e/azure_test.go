@@ -22,6 +22,7 @@ import (
 	. "github.com/onsi/ginkgo/v2"
 	. "github.com/onsi/gomega"
 	configv1 "github.com/openshift/api/config/v1"
+	"github.com/openshift/api/features"
 	mapiv1beta1 "github.com/openshift/api/machine/v1beta1"
 	"github.com/openshift/cluster-capi-operator/e2e/framework"
 	corev1 "k8s.io/api/core/v1"
@@ -39,49 +40,50 @@ const (
 	capzManagerBootstrapCredentials = "capz-manager-bootstrap-credentials"
 )
 
-var _ = Describe("Cluster API Azure MachineSet", Ordered, func() {
-	var azureMachineTemplate *azurev1.AzureMachineTemplate
-	var machineSet *clusterv1.MachineSet
-	var mapiMachineSpec *mapiv1beta1.AzureMachineProviderSpec
+var _ = Describe("[sig-cluster-lifecycle][OCPFeatureGate:ClusterAPIMachineManagementAzure] Cluster API Azure MachineSet",
+	Ordered, platformLabel(configv1.AzurePlatformType), Label("skip-topology:External"),
+	func() {
+		var azureMachineTemplate *azurev1.AzureMachineTemplate
+		var machineSet *clusterv1.MachineSet
+		var mapiMachineSpec *mapiv1beta1.AzureMachineProviderSpec
 
-	BeforeAll(func() {
-		if platform != configv1.AzurePlatformType {
-			Skip("Skipping Azure E2E tests")
-		}
-		mapiMachineSpec = framework.GetMAPIProviderSpec[mapiv1beta1.AzureMachineProviderSpec](ctx, cl)
+		BeforeAll(func(ctx context.Context) {
+			if platform != configv1.AzurePlatformType {
+				Skip("Skipping Azure E2E tests")
+			}
+
+			if !framework.IsFeatureGateEnabled(ctx, cl, features.FeatureGateClusterAPIMachineManagementAzure) {
+				Skip("ClusterAPIMachineManagementAzure is not enabled")
+			}
+
+			mapiMachineSpec = framework.GetMAPIProviderSpec[mapiv1beta1.AzureMachineProviderSpec](ctx, cl)
+
+			DeferCleanup(func(ctx context.Context) {
+				framework.DeleteMachineSets(ctx, cl, machineSet)
+				framework.WaitForMachineSetsDeleted(machineSet)
+				framework.DeleteObjects(ctx, cl, azureMachineTemplate)
+			})
+		})
+
+		It("should be able to run a machine", func() {
+			azureMachineTemplate = createAzureMachineTemplate(ctx, cl, mapiMachineSpec)
+
+			machineSet = framework.CreateMachineSet(ctx, cl, framework.NewMachineSetParams(
+				"azure-machineset",
+				clusterName,
+				"",
+				1,
+				clusterv1.ContractVersionedObjectReference{
+					Kind:     "AzureMachineTemplate",
+					APIGroup: infraAPIGroup,
+					Name:     azureMachineTemplateName,
+				},
+				"worker-user-data",
+			))
+
+			framework.WaitForMachineSet(ctx, cl, machineSet.Name, machineSet.Namespace, framework.WaitLong)
+		})
 	})
-
-	AfterEach(func() {
-		if platform != configv1.AzurePlatformType {
-			// Because AfterEach always runs, even when tests are skipped, we have to
-			// explicitly skip it here for other platforms.
-			Skip("Skipping Azure E2E tests")
-		}
-		framework.DeleteMachineSets(ctx, cl, machineSet)
-		framework.WaitForMachineSetsDeleted(machineSet)
-		framework.DeleteObjects(ctx, cl, azureMachineTemplate)
-	})
-
-	It("should be able to run a machine", func() {
-		azureMachineTemplate = createAzureMachineTemplate(ctx, cl, mapiMachineSpec)
-
-		machineSet = framework.CreateMachineSet(ctx, cl, framework.NewMachineSetParams(
-			"azure-machineset",
-			clusterName,
-			"",
-			1,
-			clusterv1.ContractVersionedObjectReference{
-				Kind:     "AzureMachineTemplate",
-				APIGroup: infraAPIGroup,
-				Name:     azureMachineTemplateName,
-			},
-			"worker-user-data",
-		))
-
-		framework.WaitForMachineSet(ctx, cl, machineSet.Name, machineSet.Namespace, framework.WaitLong)
-	})
-
-})
 
 func createAzureMachineTemplate(ctx context.Context, cl client.Client, mapiProviderSpec *mapiv1beta1.AzureMachineProviderSpec) *azurev1.AzureMachineTemplate {
 	GinkgoHelper()

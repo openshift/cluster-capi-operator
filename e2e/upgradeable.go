@@ -154,9 +154,6 @@ var _ = Describe("[sig-cluster-lifecycle][OCPFeatureGate:ClusterAPIOperator] Clu
 				Skip("Feature gate CRDCompatibilityRequirementOperator is not enabled.")
 			}
 
-			if IsMicroShift {
-				Skip("Cluster API is not supported on MicroShift")
-			}
 			if infra.Status.ControlPlaneTopology == configv1.ExternalTopologyMode {
 				Skip("Cluster API upgradeability preflight is not supported on External topology clusters.")
 			}

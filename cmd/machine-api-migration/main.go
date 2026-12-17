@@ -29,7 +29,6 @@ import (
 	vspherev1 "sigs.k8s.io/cluster-api-provider-vsphere/api/govmomi/v1beta1"
 	clusterv1 "sigs.k8s.io/cluster-api/api/core/v1beta2"
 
-	"github.com/openshift/api/features"
 	"k8s.io/apimachinery/pkg/runtime"
 	utilruntime "k8s.io/apimachinery/pkg/util/runtime"
 	ctrl "sigs.k8s.io/controller-runtime"
@@ -123,11 +122,6 @@ func getControllers(ctx context.Context, log logr.Logger, mgr ctrl.Manager, opts
 	featureGates, err := util.GetFeatureGates(ctx, log, managerName, mgr.GetConfig(), cancel)
 	if err != nil {
 		return nil, fmt.Errorf("unable to get feature gates: %w", err)
-	}
-
-	if !featureGates.Enabled(features.FeatureGateMachineAPIMigration) {
-		log.Info("MachineAPIMigration feature gate is not enabled, nothing to do. Waiting for termination signal.")
-		return map[string]controller{}, nil
 	}
 
 	infra, err := util.GetInfra(ctx, mgr.GetAPIReader())

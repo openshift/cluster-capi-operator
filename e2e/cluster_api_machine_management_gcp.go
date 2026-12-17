@@ -22,8 +22,8 @@ import (
 	"github.com/openshift/cluster-capi-operator/e2e/framework"
 )
 
-var _ = Describe("[OTP][Jira:OCPCLOUD][OCPFeatureGate:ClusterAPIMachineManagementGCP][sig-cluster-lifecycle] Cluster API Secret Sync",
-	Label("platform:gcp"),
+var _ = Describe("[OCPFeatureGate:ClusterAPIMachineManagementGCP][sig-cluster-lifecycle] Cluster API Secret Sync",
+	platformLabel(configv1.GCPPlatformType), Label("skip-topology:External"),
 	func() {
 		BeforeEach(func() {
 			if platform != configv1.GCPPlatformType {
@@ -34,5 +34,5 @@ var _ = Describe("[OTP][Jira:OCPCLOUD][OCPFeatureGate:ClusterAPIMachineManagemen
 			}
 		})
 
-		It("should re-sync worker-user-data secret after deletion", Label("Disruptive"), Label("Lifecycle:informing"), secretSyncTest)
+		It("should re-sync worker-user-data secret after deletion", Label("Serial"), Label("Lifecycle:informing"), secretSyncTest)
 	})

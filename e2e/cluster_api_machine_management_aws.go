@@ -30,8 +30,7 @@ import (
 )
 
 var _ = Describe("[sig-cluster-lifecycle][OCPFeatureGate:ClusterAPIMachineManagementAWS] Cluster API Machine Management AWS",
-	Label("platform:aws"),
-	Label("skip-topology:External"),
+	platformLabel(configv1.AWSPlatformType), Label("skip-topology:External"),
 	func() {
 		BeforeEach(func() {
 			if infra.Status.ControlPlaneTopology == configv1.ExternalTopologyMode {
@@ -80,8 +79,8 @@ var _ = Describe("[sig-cluster-lifecycle][OCPFeatureGate:ClusterAPIMachineManage
 		})
 	})
 
-var _ = Describe("[OTP][Jira:OCPCLOUD][OCPFeatureGate:ClusterAPIMachineManagementAWS][sig-cluster-lifecycle] Cluster API Secret Sync",
-	Label("platform:aws"),
+var _ = Describe("[sig-cluster-lifecycle][OCPFeatureGate:ClusterAPIMachineManagementAWS][sig-cluster-lifecycle] Cluster API Secret Sync",
+	platformLabel(configv1.AWSPlatformType), Label("skip-topology:External"),
 	func() {
 		BeforeEach(func() {
 			if platform != configv1.AWSPlatformType {
@@ -92,5 +91,5 @@ var _ = Describe("[OTP][Jira:OCPCLOUD][OCPFeatureGate:ClusterAPIMachineManagemen
 			}
 		})
 
-		It("should re-sync worker-user-data secret after deletion", Label("Disruptive"), Label("Lifecycle:informing"), secretSyncTest)
+		It("should re-sync worker-user-data secret after deletion", Label("Serial"), Label("Lifecycle:informing"), secretSyncTest)
 	})

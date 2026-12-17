@@ -15,6 +15,7 @@
 package e2e
 
 import (
+	"context"
 	"fmt"
 
 	bmov1alpha1 "github.com/metal3-io/baremetal-operator/apis/metal3.io/v1alpha1"
@@ -27,6 +28,7 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
 	configv1 "github.com/openshift/api/config/v1"
+	"github.com/openshift/api/features"
 	bmv1alpha1 "github.com/openshift/cluster-api-provider-baremetal/pkg/apis/baremetal/v1alpha1"
 	"github.com/openshift/cluster-capi-operator/e2e/framework"
 )
@@ -35,55 +37,57 @@ const (
 	baremetalMachineTemplateName = "baremetal-machine-template"
 )
 
-var _ = Describe("Cluster API Baremetal MachineSet", Ordered, func() {
-	var baremetalMachineTemplate *metal3v1.Metal3MachineTemplate
-	var machineSet *clusterv1.MachineSet
-	var mapiMachineSpec *bmv1alpha1.BareMetalMachineProviderSpec
+var _ = Describe("[sig-cluster-lifecycle][OCPFeatureGate:ClusterAPIMachineManagementBareMetal] Cluster API Baremetal MachineSet",
+	Ordered, Label("skip-topology:External"),
+	func() {
+		var baremetalMachineTemplate *metal3v1.Metal3MachineTemplate
+		var machineSet *clusterv1.MachineSet
+		var mapiMachineSpec *bmv1alpha1.BareMetalMachineProviderSpec
 
-	BeforeAll(func() {
-		if platform != configv1.BareMetalPlatformType {
-			Skip("Skipping Baremetal E2E tests")
-		}
-		mapiMachineSpec = framework.GetMAPIProviderSpec[bmv1alpha1.BareMetalMachineProviderSpec](ctx, cl)
+		BeforeEach(func(ctx context.Context) {
+			if platform != configv1.BareMetalPlatformType {
+				Skip("Skipping Baremetal E2E tests")
+			}
+
+			if !framework.IsFeatureGateEnabled(ctx, cl, features.FeatureGateClusterAPIMachineManagementBareMetal) {
+				Skip("ClusterAPIMachineManagementBareMetal is not enabled")
+			}
+
+			mapiMachineSpec = framework.GetMAPIProviderSpec[bmv1alpha1.BareMetalMachineProviderSpec](ctx, cl)
+
+			DeferCleanup(func(ctx context.Context) {
+				framework.DeleteMachineSets(ctx, cl, machineSet)
+				framework.WaitForMachineSetsDeleted(machineSet)
+				framework.DeleteObjects(ctx, cl, baremetalMachineTemplate)
+			})
+		})
+
+		It("should be able to run a machine", func() {
+			key := client.ObjectKey{
+				Namespace: "openshift-cluster-api",
+				Name:      "ostest-extraworker-0", // name provided by dev-scripts in CI
+			}
+
+			waitForBaremetalHostState(cl, key, bmov1alpha1.StateAvailable)
+
+			baremetalMachineTemplate = createBaremetalMachineTemplate(cl, mapiMachineSpec)
+
+			machineSet = framework.CreateMachineSet(ctx, cl, framework.NewMachineSetParams(
+				"baremetal-machineset",
+				clusterName,
+				"", // mapiMachineSpec.Zone,
+				1,
+				clusterv1.ContractVersionedObjectReference{
+					Kind:     "Metal3MachineTemplate",
+					APIGroup: infraAPIGroup,
+					Name:     baremetalMachineTemplateName,
+				},
+				"worker-user-data-managed",
+			))
+
+			framework.WaitForMachineSet(ctx, cl, machineSet.Name, machineSet.Namespace)
+		})
 	})
-
-	AfterEach(func() {
-		if platform != configv1.BareMetalPlatformType {
-			// Because AfterEach always runs, even when tests are skipped, we have to
-			// explicitly skip it here for other platforms.
-			Skip("Skipping Baremetal E2E tests")
-		}
-		framework.DeleteMachineSets(ctx, cl, machineSet)
-		framework.WaitForMachineSetsDeleted(machineSet)
-		framework.DeleteObjects(ctx, cl, baremetalMachineTemplate)
-	})
-
-	It("should be able to run a machine", func() {
-		key := client.ObjectKey{
-			Namespace: "openshift-cluster-api",
-			Name:      "ostest-extraworker-0", // name provided by dev-scripts in CI
-		}
-
-		waitForBaremetalHostState(cl, key, bmov1alpha1.StateAvailable)
-
-		baremetalMachineTemplate = createBaremetalMachineTemplate(cl, mapiMachineSpec)
-
-		machineSet = framework.CreateMachineSet(ctx, cl, framework.NewMachineSetParams(
-			"baremetal-machineset",
-			clusterName,
-			"", // mapiMachineSpec.Zone,
-			1,
-			clusterv1.ContractVersionedObjectReference{
-				Kind:     "Metal3MachineTemplate",
-				APIGroup: infraAPIGroup,
-				Name:     baremetalMachineTemplateName,
-			},
-			"worker-user-data-managed",
-		))
-
-		framework.WaitForMachineSet(ctx, cl, machineSet.Name, machineSet.Namespace)
-	})
-})
 
 func waitForBaremetalHostState(cl client.Client, key client.ObjectKey, state bmov1alpha1.ProvisioningState) {
 	GinkgoHelper()

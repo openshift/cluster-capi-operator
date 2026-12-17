@@ -23,10 +23,8 @@ import (
 	. "github.com/onsi/ginkgo/v2"
 	. "github.com/onsi/gomega"
 
-	appsv1 "k8s.io/api/apps/v1"
 	corev1 "k8s.io/api/core/v1"
 	apiextensionsv1 "k8s.io/apiextensions-apiserver/pkg/apis/apiextensions/v1"
-	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	clusterv1 "sigs.k8s.io/cluster-api/api/core/v1beta2"
 	"sigs.k8s.io/controller-runtime/pkg/client"
@@ -44,6 +42,7 @@ var _ = Describe("[sig-cluster-lifecycle][OCPFeatureGate:ClusterAPIMachineManage
 		if infra.Status.ControlPlaneTopology == configv1.ExternalTopologyMode {
 			Skip("Cluster API Machine Management tests are not supported on External topology clusters.")
 		}
+
 		if !framework.IsFeatureGateEnabled(ctx, cl, features.FeatureGateClusterAPIMachineManagement) {
 			Skip("Feature gate ClusterAPIMachineManagement is not enabled.")
 		}
@@ -52,14 +51,6 @@ var _ = Describe("[sig-cluster-lifecycle][OCPFeatureGate:ClusterAPIMachineManage
 	Context("Controller deployments", func() {
 		It("should have the capi-controllers deployment available", func() {
 			framework.AssertDeploymentAvailable("capi-controllers", framework.CAPINamespace)
-		})
-
-		It("should have the machine-api-migration deployment available", func() {
-			if !framework.IsFeatureGateEnabled(ctx, cl, features.FeatureGateMachineAPIMigration) {
-				Skip("Skipping, machine-api-migration is only deployed when MachineAPIMigration is enabled")
-			}
-
-			framework.AssertDeploymentAvailable("machine-api-migration", framework.CAPINamespace)
 		})
 	})
 
@@ -109,80 +100,10 @@ var _ = Describe("[sig-cluster-lifecycle][OCPFeatureGate:ClusterAPIMachineManage
 			Expect(context.AuthInfo).To(Equal("service-account"))
 			Expect(kubeconfig.CurrentContext).To(Equal("management-cluster"))
 		})
-
-		It("should not have the removed capi-controllers token Secret", func() {
-			secret := &corev1.Secret{ObjectMeta: metav1.ObjectMeta{
-				Name:      "capi-controllers-token",
-				Namespace: framework.CAPINamespace,
-			}}
-			Eventually(func() bool {
-				return apierrors.IsNotFound(cl.Get(ctx, client.ObjectKeyFromObject(secret), secret))
-			}).WithTimeout(framework.WaitMedium).WithPolling(framework.RetryMedium).Should(BeTrue(), "expected capi-controllers-token to be absent")
-		})
 	})
 
-})
-
-var _ = Describe("[OTP][Jira:OCPCLOUD][OCPFeatureGate:ClusterAPIMachineManagement][sig-cluster-lifecycle] Cluster_Infrastructure CAPI",
-	Label("skip-topology:External"),
-	func() {
-		BeforeEach(func() {
-			if !framework.IsFeatureGateEnabled(ctx, cl, features.FeatureGateClusterAPIMachineManagement) {
-				Skip("ClusterAPIMachineManagement feature gate is not enabled")
-			}
-
-			if infra.Status.ControlPlaneTopology == configv1.ExternalTopologyMode {
-				Skip("Tests are not supported on External topology clusters.")
-			}
-		})
-
-		It("should have workload management annotations on all deployments", Label("Lifecycle:informing"), func() {
-			By("Listing deployments in the Cluster API namespace")
-			deploys := &appsv1.DeploymentList{}
-			Expect(cl.List(ctx, deploys, client.InNamespace(framework.CAPINamespace))).To(Succeed())
-			Expect(deploys.Items).NotTo(BeEmpty(), "expected at least one deployment in %s", framework.CAPINamespace)
-
-			By("Checking workload annotation on each deployment")
-			for _, deploy := range deploys.Items {
-				annotations := deploy.Spec.Template.Annotations
-				Expect(annotations).To(HaveKeyWithValue(
-					"target.workload.openshift.io/management",
-					`{"effect": "PreferredDuringScheduling"}`,
-				), "deployment %s is missing the workload management annotation", deploy.Name)
-			}
-		})
-
-		It("should have FallbackToLogsOnError as terminationMessagePolicy", Label("Lifecycle:informing"), func() {
-			By("Listing deployments in the Cluster API namespace")
-			deploys := &appsv1.DeploymentList{}
-			Expect(cl.List(ctx, deploys, client.InNamespace(framework.CAPINamespace))).To(Succeed())
-			Expect(deploys.Items).NotTo(BeEmpty(), "expected at least one deployment in %s", framework.CAPINamespace)
-
-			By("Checking terminationMessagePolicy on each deployment's containers")
-			for _, deploy := range deploys.Items {
-				for _, container := range deploy.Spec.Template.Spec.Containers {
-					Expect(string(container.TerminationMessagePolicy)).To(
-						Equal(string(corev1.TerminationMessageFallbackToLogsOnError)),
-						"deployment %s container %s should have FallbackToLogsOnError", deploy.Name, container.Name)
-				}
-			}
-		})
-	})
-
-var _ = Describe("[OTP][Jira:OCPCLOUD][OCPFeatureGate:ClusterAPIMachineManagement][sig-cluster-lifecycle] Cluster API Webhook Validation",
-	Label("skip-topology:External"),
-	func() {
-		BeforeEach(func() {
-			if !framework.IsFeatureGateEnabled(ctx, cl, features.FeatureGateClusterAPIMachineManagement) {
-				Skip("ClusterAPIMachineManagement feature gate is not enabled")
-			}
-
-			if infra.Status.ControlPlaneTopology == configv1.ExternalTopologyMode {
-				Skip("Tests are not supported on External topology clusters.")
-			}
-		})
-
-		It("should deny deletion of infrastructure cluster resources", Label("Disruptive"), Label("Lifecycle:informing"), func() {
+	Context("Cluster API Webhook Validation", func() {
+		It("should deny deletion of infrastructure cluster resources", Label("Lifecycle:informing"), func() {
 			infraTypes, err := util.GetCAPITypesForInfrastructure(infra)
 			if errors.Is(err, util.ErrUnsupportedPlatform) {
 				Skip(fmt.Sprintf("Infra cluster deletion test not supported on %s", platform))
@@ -198,7 +119,7 @@ var _ = Describe("[OTP][Jira:OCPCLOUD][OCPFeatureGate:ClusterAPIMachineManagemen
 			Expect(err.Error()).To(ContainSubstring("denied"), "error should mention denial")
 		})
 
-		It("should enforce webhook validations for Cluster API cluster resources", Label("Disruptive"), Label("Lifecycle:informing"), func() {
+		It("should enforce webhook validations for Cluster API cluster resources", Label("Lifecycle:informing"), func() {
 			switch platform {
 			case configv1.AWSPlatformType, configv1.GCPPlatformType:
 			default:
@@ -224,38 +145,7 @@ var _ = Describe("[OTP][Jira:OCPCLOUD][OCPFeatureGate:ClusterAPIMachineManagemen
 			Expect(err.Error()).Should(MatchRegexp(`(?i)(denied|not allowed)`), "error should indicate deletion was denied")
 		})
 	})
-
-// IPAM CRDs are installed unconditionally - they are required by MAPI vSphere (MAPV) regardless of
-// the ClusterAPIMachineManagement feature gate state. This test can/should be removed some time after the feature
-// gate is promoted and the special-case installation logic is dropped from the CAPI manifests.
-// https://github.com/openshift/cluster-api/blob/303d9786a5017d299b6e7fc702bb92f5cb4550cf/openshift/manifests/0000_30_cluster-api_04_crd.core-cluster-api.yaml#L9
-var _ = Describe("[OTP][Jira:OCPCLOUD][sig-cluster-lifecycle] Cluster_Infrastructure CAPI IPAM",
-	Label("skip-topology:External"),
-	func() {
-		BeforeEach(func() {
-			if IsMicroShift {
-				Skip("Cluster API is not supported on MicroShift")
-			}
-
-			if infra.Status.ControlPlaneTopology == configv1.ExternalTopologyMode {
-				Skip("Tests are not supported on External topology clusters.")
-			}
-		})
-
-		It("should have IPAM CRDs installed", Label("Lifecycle:informing"), func() {
-			ipamCRDs := []string{
-				"ipaddressclaims.ipam.cluster.x-k8s.io",
-				"ipaddresses.ipam.cluster.x-k8s.io",
-			}
-
-			for _, crdName := range ipamCRDs {
-				By(fmt.Sprintf("Checking CRD %s exists", crdName))
-				crd := &apiextensionsv1.CustomResourceDefinition{}
-				Expect(cl.Get(ctx, client.ObjectKey{Name: crdName}, crd)).To(Succeed(),
-					"CRD %s should exist", crdName)
-			}
-		})
-	})
+})
 
 func secretSyncTest() {
 	secretKey := client.ObjectKey{

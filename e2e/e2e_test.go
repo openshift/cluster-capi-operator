@@ -15,6 +15,7 @@
 package e2e
 
 import (
+	"context"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -22,8 +23,8 @@ import (
 	"time"
 
 	. "github.com/onsi/ginkgo/v2"
-	. "github.com/onsi/gomega"
 	"github.com/onsi/ginkgo/v2/reporters"
+	. "github.com/onsi/gomega"
 )
 
 const diagnosticsEntryName = "diagnostics"
@@ -33,12 +34,8 @@ func TestAPIs(t *testing.T) {
 	RunSpecs(t, "Cluster API Suite")
 }
 
-var _ = BeforeSuite(func() {
-	InitCommonVariables()
-
-	if IsMicroShift {
-		Skip("Cluster API is not supported on MicroShift")
-	}
+var _ = BeforeSuite(func(ctx context.Context) {
+	InitCommonVariables(ctx)
 })
 
 // JustAfterEach runs before AfterEach/DeferCleanup, so tracked resources are

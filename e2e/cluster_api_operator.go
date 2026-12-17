@@ -29,9 +29,6 @@ import (
 
 var _ = Describe("[sig-cluster-lifecycle][OCPFeatureGate:ClusterAPIOperator] Cluster API Operator", Label("skip-topology:External"), func() {
 	BeforeEach(func() {
-		if IsMicroShift {
-			Skip("Cluster API is not supported on MicroShift")
-		}
 		if infra.Status.ControlPlaneTopology == configv1.ExternalTopologyMode {
 			Skip("Cluster API Operator tests are not supported on External topology clusters.")
 		}

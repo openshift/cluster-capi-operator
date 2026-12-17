@@ -61,6 +61,45 @@ const (
 	infraAPIGroup      = "infrastructure.cluster.x-k8s.io"
 )
 
+// otePlatform* are the --platform flag values origin's openshift-tests
+// derives from Infrastructure.Status.PlatformStatus and passes to the
+// extension's `list` command, where they are matched against the
+// platform:<name> labels by case-sensitive CEL string equality. The
+// canonical source of these strings is LoadConfig in
+// pkg/clioptions/clusterdiscovery/cluster.go of github.com/openshift/origin
+// (all other platform types, including BareMetal and MicroShift, are
+// reported as "none" there, so they cannot be expressed by an Include
+// selector). Origin exports no constants for these values; if origin
+// changes them, tests using platform labels silently stop matching.
+const (
+	otePlatformAWS      = "aws"
+	otePlatformGCP      = "gce"
+	otePlatformAzure    = "azure"
+	otePlatformVSphere  = "vsphere"
+	otePlatformIBMCloud = "ibmcloud"
+)
+
+// platformLabel returns a Ginkgo label that restricts a spec to clusters of the
+// given platform via the OTE platform environment selector. It panics for
+// platform types origin has no --platform value for; those cannot be expressed
+// by an Include selector and need a runtime Skip instead.
+func platformLabel(platformType configv1.PlatformType) Labels {
+	switch platformType {
+	case configv1.AWSPlatformType:
+		return Label("platform:" + otePlatformAWS)
+	case configv1.GCPPlatformType:
+		return Label("platform:" + otePlatformGCP)
+	case configv1.AzurePlatformType:
+		return Label("platform:" + otePlatformAzure)
+	case configv1.VSpherePlatformType:
+		return Label("platform:" + otePlatformVSphere)
+	case configv1.IBMCloudPlatformType:
+		return Label("platform:" + otePlatformIBMCloud)
+	default:
+		panic(fmt.Sprintf("platform %q has no OTE --platform value: origin reports it as %q, so a platform Include selector cannot express it; gate with a runtime Skip instead", platformType, "none"))
+	}
+}
+
 var (
 	cl          client.Client
 	restConfig  *rest.Config
@@ -105,7 +144,7 @@ func init() {
 }
 
 // InitCommonVariables initializes global variables used across test cases.
-func InitCommonVariables() {
+func InitCommonVariables(ctx context.Context) {
 	logf.SetLogger(GinkgoLogr)
 	ctrl.SetLogger(GinkgoLogr)
 
@@ -119,10 +158,10 @@ func InitCommonVariables() {
 
 	// Detect MicroShift before any config.openshift.io lookups. On
 	// MicroShift the Infrastructure resource does not exist and Cluster API
-	// is not installed, so we record the flag and return early. Individual
-	// test suites gate on IsMicroShift inside BeforeEach where Ginkgo Skip
-	// is safe — calling Skip here would panic in the OTE AddBeforeAll path
-	// which runs outside a Ginkgo lifecycle node.
+	// is not installed, so we record the flag and return early. The
+	// top-level BeforeEach in e2e_test.go gates every spec on IsMicroShift
+	// where Ginkgo Skip is safe — calling Skip here would panic in the OTE
+	// AddBeforeAll path which runs outside a Ginkgo lifecycle node.
 	IsMicroShift = isMicroShiftCluster(ctx, cl)
 	if IsMicroShift {
 		return
@@ -138,8 +177,17 @@ func InitCommonVariables() {
 	platform = infra.Status.PlatformStatus.Type
 
 	komega.SetClient(cl)
-	komega.SetContext(ctx)
 }
+
+// Applies to every spec in the suite whether executed by OTE or not.
+// InitCommonVariables (BeforeSuite, or the OTE AddBeforeAll hook which replaces
+// it) has already run by the time any spec executes, so IsMicroShift is
+// authoritative.
+var _ = BeforeEach(func() {
+	if IsMicroShift {
+		Skip("Cluster API is not supported on MicroShift")
+	}
+})
 
 // trackResource registers a resource for focused diagnostics on test failure.
 // The object must have Name and Namespace set. The object's type is used to

@@ -127,9 +127,6 @@ var _ = Describe("[sig-cluster-lifecycle][OCPFeatureGate:ClusterAPIMachineManage
 				handoffDone                    bool
 			)
 
-			if IsMicroShift {
-				Skip("Cluster API is not supported on MicroShift")
-			}
 			if infra.Status.ControlPlaneTopology == configv1.ExternalTopologyMode {
 				Skip("Cluster API unmanaged CRD handoff is not supported on External topology clusters.")
 			}
