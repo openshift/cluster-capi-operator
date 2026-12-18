@@ -131,6 +131,10 @@ func isTerminalPod(pod corev1.Pod) bool {
 
 var _ = Describe("[sig-cluster-lifecycle][OCPFeatureGate:CRDCompatibilityRequirementOperator] CRD Compatibility Checker", Ordered, func() {
 	BeforeAll(func() {
+		if IsMicroShift {
+			Skip("CRD Compatibility Checker is not supported on MicroShift.")
+		}
+
 		if !framework.IsFeatureGateEnabled(ctx, cl, features.FeatureGateCRDCompatibilityRequirementOperator) {
 			Skip("Feature gate CRDCompatibilityRequirementOperator is not enabled.")
 		}
@@ -138,7 +142,11 @@ var _ = Describe("[sig-cluster-lifecycle][OCPFeatureGate:CRDCompatibilityRequire
 	})
 
 	Context("Deployment health", func() {
-		It("should have a running deployment and static ValidatingWebhookConfigs", func() {
+		It("should have a running guest deployment on self-managed clusters", Label("skip-topology:External"), func() {
+			if infra.Status.ControlPlaneTopology == configv1.ExternalTopologyMode {
+				Skip("The hosted checker runs in the hosted control plane namespace.")
+			}
+
 			By("Checking the compatibility-requirements-controllers deployment is Available", func() {
 				deployment := &appsv1.Deployment{}
 
@@ -167,6 +175,9 @@ var _ = Describe("[sig-cluster-lifecycle][OCPFeatureGate:CRDCompatibilityRequire
 				}).WithTimeout(framework.WaitMedium).WithPolling(framework.RetryMedium).Should(Succeed())
 			})
 
+		})
+
+		It("should install the static webhook registrations", func() {
 			By("Checking the CRD validation ValidatingWebhookConfiguration exists", func() {
 				Eventually(func() error {
 					return cl.Get(ctx, client.ObjectKey{Name: staticVWCCRDValidation}, &admissionregistrationv1.ValidatingWebhookConfiguration{})
@@ -183,7 +194,11 @@ var _ = Describe("[sig-cluster-lifecycle][OCPFeatureGate:CRDCompatibilityRequire
 	})
 
 	Context("Deployment replicas", func() {
-		It("should have the correct number of replicas based on cluster topology", func() {
+		It("should have the correct number of replicas based on cluster topology", Label("skip-topology:External"), func() {
+			if infra.Status.ControlPlaneTopology == configv1.ExternalTopologyMode {
+				Skip("The hosted control plane manages the hosted checker replica count.")
+			}
+
 			deployment := &appsv1.Deployment{}
 			Expect(cl.Get(ctx, client.ObjectKey{
 				Namespace: framework.CompatibilityRequirementsNamespace,
@@ -253,7 +268,10 @@ var _ = Describe("[sig-cluster-lifecycle][OCPFeatureGate:CRDCompatibilityRequire
 					}
 
 					return err
-				}).WithTimeout(framework.WaitShort).WithPolling(framework.RetryShort).Should(MatchError(ContainSubstring("CRD is not compatible with CompatibilityRequirements")))
+				}).WithTimeout(framework.WaitShort).WithPolling(framework.RetryShort).Should(MatchError(And(
+					ContainSubstring("CRD is not compatible with CompatibilityRequirements"),
+					ContainSubstring(requirement.Name),
+				)))
 			})
 		})
 	})
