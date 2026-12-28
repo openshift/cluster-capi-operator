@@ -111,6 +111,22 @@ var _ = Describe("InstallerController", Serial, func() {
 			Expect(cmB.Data).To(HaveKeyWithValue("version", "v1"))
 		}, defaultNodeTimeout)
 
+		It("should hold the current revision and retain older resources while IPAM verification is pending", func(ctx context.Context) {
+			previous := addRevision(ctx, providerCore)
+			waitForRevision(ctx, previous.Name)
+			addRevision(ctx, providerIPAM, providerInfra)
+
+			waitForConditions(ctx, test.HaveCondition(conditionTypeProgressing).
+				WithStatus(configv1.ConditionTrue).
+				WithMessage(ContainSubstring("injected CA bundle")))
+
+			clusterAPI := &operatorv1.ClusterAPI{}
+			Expect(cl.Get(ctx, client.ObjectKey{Name: clusterAPIName}, clusterAPI)).To(Succeed())
+			Expect(clusterAPI.Status.CurrentRevision).To(Equal(previous.Name))
+			Expect(checkConfigMap(ctx, coreCMName)).To(Succeed())
+			Expect(checkConfigMap(ctx, infraCMName)).To(Succeed())
+		}, defaultNodeTimeout)
+
 		It("deletes objects when a new revision removes components", func(ctx context.Context) {
 			addRevisionAndWaitForSuccess(ctx, providerCore, providerInfra)
 
@@ -911,6 +927,18 @@ func TestInstallerControllerError(t *testing.T) {
 
 		g.Expect(errors.Is(result.Error(), reconcile.TerminalError(nil))).To(BeFalse())
 		g.Expect(result.Error()).To(MatchError(ContainSubstring("connection refused")))
+	})
+
+	t.Run("a pending IPAM handoff makes older terminal errors retryable", func(t *testing.T) {
+		g := NewWithT(t)
+
+		termErr := reconcile.TerminalError(fmt.Errorf("provider not found"))
+		result := c.incomplete([]string{"waiting for conversion"}, []error{termErr}, true)
+
+		g.Expect(errors.Is(result.Error(), reconcile.TerminalError(nil))).To(BeFalse())
+		g.Expect(errors.Is(result.Error(), errIPAMHandoff)).To(BeTrue())
+		g.Expect(result.Error()).To(MatchError(ContainSubstring("provider not found")))
+		g.Expect(result.Error()).To(MatchError(ContainSubstring("waiting for conversion")))
 	})
 
 	t.Run("mixed terminal and non-terminal errors returns retryable error", func(t *testing.T) {

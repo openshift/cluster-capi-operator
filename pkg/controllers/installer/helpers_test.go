@@ -77,6 +77,7 @@ const (
 	vapName                   = "test-vap"
 	providerManyClusterScoped = "many-cluster-scoped"
 	providerMixed             = "mixed"
+	providerIPAM              = "ipam"
 	mixedCMName               = "test-cm-mixed"
 )
 
@@ -280,13 +281,20 @@ func setupProviderProfiles() {
 		WithManifests(proxyDeploymentYAML(false)).
 		Build()
 
+	address, claim := ipamCRD("IPAddress", coreService), ipamCRD("IPAddressClaim", coreService)
+	conversionConfig(address).CABundle = nil
+	conversionConfig(claim).CABundle = nil
+	ipam := test.NewProviderImageManifests(tb, providerIPAM).
+		WithManifests(test.CRDToYAML(address), test.CRDToYAML(claim)).
+		Build()
+
 	allProviderProfiles = []providerimages.ProviderImageManifests{
 		core, infra, addon, coreV2, dupObj,
 		clusterScoped, clusterScoped2, crdProvider, nsProvider,
 		deploymentProvider, mixed, manyClusterScoped,
 		vapProvider, irregularCRDProvider,
 		adoptExisting, adoptInvalid,
-		proxyAnnotated, proxyNotAnnotated,
+		proxyAnnotated, proxyNotAnnotated, ipam,
 	}
 
 	providersByName = make(map[string]providerimages.ProviderImageManifests, len(allProviderProfiles))

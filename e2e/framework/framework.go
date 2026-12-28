@@ -61,8 +61,9 @@ func CreateAndCleanup(ctx context.Context, cl client.Client, obj client.Object) 
 
 	Expect(cl.Create(ctx, obj)).To(Succeed(), "failed to create %T %s", obj, obj.GetName())
 
-	DeferCleanup(func() {
-		DeleteAndWait(ctx, cl, obj)
+	// Ginkgo cancels the creating node's context before running cleanup.
+	DeferCleanup(func(cleanupCtx SpecContext) {
+		DeleteAndWait(cleanupCtx, cl, obj)
 	})
 }
 

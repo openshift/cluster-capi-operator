@@ -34,6 +34,7 @@ const (
 )
 
 var _ = Describe("Cluster API IPAM conversion", func() {
+	var deployment, serviceName string
 	BeforeEach(func() {
 		if IsMicroShift {
 			Skip("Cluster API is not supported on MicroShift")
@@ -44,13 +45,15 @@ var _ = Describe("Cluster API IPAM conversion", func() {
 		if !framework.IsFeatureGateEnabled(ctx, cl, features.FeatureGateClusterAPIOperator) {
 			Skip("ClusterAPIOperator is not enabled")
 		}
+
+		deployment, serviceName = ipamConversionWebhookName, ipamConversionWebhookName
 		if framework.IsFeatureGateEnabled(ctx, cl, features.FeatureGateClusterAPIMachineManagement) {
-			Skip("ClusterAPIMachineManagement uses the full Cluster API conversion webhook")
+			deployment, serviceName = "capi-controller-manager", "capi-webhook-service"
 		}
 	})
 
-	It("should configure the standalone webhook for both IPAM CRDs", func() {
-		framework.AssertDeploymentAvailable(ipamConversionWebhookName, framework.CAPINamespace)
+	It("should configure the conversion webhook for both IPAM CRDs", func() {
+		framework.AssertDeploymentAvailable(deployment, framework.CAPINamespace)
 
 		for _, plural := range []string{"ipaddresses", "ipaddressclaims"} {
 			crdName := plural + "." + ipamConversionGroup
@@ -61,6 +64,7 @@ var _ = Describe("Cluster API IPAM conversion", func() {
 				g.Expect(crd.Spec.Versions).To(HaveLen(3))
 
 				var served, stored []string
+
 				for _, version := range crd.Spec.Versions {
 					if version.Served {
 						served = append(served, version.Name)
@@ -70,14 +74,19 @@ var _ = Describe("Cluster API IPAM conversion", func() {
 					}
 				}
 				g.Expect(served).To(ConsistOf("v1alpha1", "v1beta1", "v1beta2"))
-				g.Expect(stored).To(ConsistOf("v1beta1"))
+
+				if serviceName == ipamConversionWebhookName {
+					g.Expect(stored).To(ConsistOf("v1beta1"))
+				} else {
+					g.Expect(stored).To(Or(ConsistOf("v1beta1"), ConsistOf("v1beta2")))
+				}
 				g.Expect(crd.Spec.Conversion).NotTo(BeNil())
 				g.Expect(crd.Spec.Conversion.Strategy).To(Equal(apiextensionsv1.WebhookConverter))
 				g.Expect(crd.Spec.Conversion.Webhook).NotTo(BeNil())
 				g.Expect(crd.Spec.Conversion.Webhook.ClientConfig.CABundle).NotTo(BeEmpty())
 				service := crd.Spec.Conversion.Webhook.ClientConfig.Service
 				g.Expect(service).NotTo(BeNil())
-				g.Expect(service.Name).To(Equal(ipamConversionWebhookName))
+				g.Expect(service.Name).To(Equal(serviceName))
 				g.Expect(service.Namespace).To(Equal(framework.CAPINamespace))
 				g.Expect(service.Path).To(HaveValue(Equal("/convert")))
 				g.Expect(service.Port).To(HaveValue(Equal(int32(443))))
@@ -86,7 +95,7 @@ var _ = Describe("Cluster API IPAM conversion", func() {
 	})
 
 	DescribeTable("should preserve IPAM resources across API versions", func(kind string) {
-		framework.AssertDeploymentAvailable(ipamConversionWebhookName, framework.CAPINamespace)
+		framework.AssertDeploymentAvailable(deployment, framework.CAPINamespace)
 
 		namespace := &corev1.Namespace{ObjectMeta: metav1.ObjectMeta{GenerateName: "ipam-conversion-e2e-"}}
 		framework.CreateAndCleanup(ctx, cl, namespace)
