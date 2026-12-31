@@ -96,6 +96,9 @@ type collectedObjectRef struct {
 type revisionReconciler struct {
 	*InstallerController
 	log                   logr.Logger
+	currentRevision       operatorv1.RevisionName
+	newestRevision        operatorv1.RevisionName
+	retryIPAM             bool
 	gvks                  sets.Set[schema.GroupVersionKind]
 	collectedNonNSObjects sets.Set[collectedObjectRef]       // intermediate storage
 	crdGKResourceMapping  map[schema.GroupKind]string        // CRD GK → resource
@@ -120,6 +123,7 @@ func (r *revisionReconciler) reconcile(ctx context.Context, apiRevisions []opera
 		return cmp.Compare(b.Revision, a.Revision)
 	}
 	slices.SortFunc(apiRevisions, cmpRevisions)
+	r.newestRevision = apiRevisions[0].Name
 
 	getRevisionName := func(rev operatorv1.ClusterAPIInstallerRevision) string {
 		return string(rev.Name)
@@ -180,7 +184,15 @@ func (r *revisionReconciler) reconcileRevision(ctx context.Context, apiRevision 
 		return false, "", fmt.Errorf("error creating installer revision from API revision %s: %w", apiRevision.Name, reconcile.TerminalError(err))
 	}
 
-	bcRevision, err := r.toBoxcutterRevision(ctx, revision)
+	revisionName := revision.RevisionName()
+	hasIPAM := revisionIncludesIPAM(revision)
+
+	standalone, err := r.prepareIPAMAdoption(ctx, revision, hasIPAM)
+	if err != nil {
+		return false, err.Error(), err
+	}
+
+	bcRevision, err := r.toBoxcutterRevision(ctx, revision, standalone)
 	if err != nil {
 		return false, "", fmt.Errorf("error building boxcutter revision from API revision %s: %w", apiRevision.Name, reconcile.TerminalError(err))
 	}
@@ -192,7 +204,6 @@ func (r *revisionReconciler) reconcileRevision(ctx context.Context, apiRevision 
 		totalObjects += len(p.GetObjects())
 	}
 
-	revisionName := revision.RevisionName()
 	r.log.Info("Reconciling revision", "revision", revisionName, "phases", len(phases), "totalObjects", totalObjects)
 
 	result, err := r.revisionEngine.Reconcile(ctx, bcRevision, boxcutter.WithAggregatePhaseReconcileErrors())
@@ -219,11 +230,74 @@ func (r *revisionReconciler) reconcileRevision(ctx context.Context, apiRevision 
 		return false, err.Error(), err
 	}
 
-	if result.IsComplete() {
-		return true, fmt.Sprintf("Revision %s: complete", revision.RevisionName()), nil
+	complete, message := r.finishRevision(ctx, revision, result, hasIPAM, len(standalone) > 0)
+
+	return complete, message, nil
+}
+
+// prepareIPAMAdoption identifies live IPAM CRDs that still use standalone
+// conversion and records when the current revision needs repair verification.
+func (r *revisionReconciler) prepareIPAMAdoption(ctx context.Context, revision revisiongenerator.InstallerRevision, hasIPAM bool) ([]string, error) {
+	if !hasIPAM {
+		return nil, nil
 	}
 
-	return false, waitingRevisionMessage(revision.RevisionName(), result), nil
+	standalone, err := standaloneIPAMCRDs(ctx, r.apiReader)
+	if err != nil || len(standalone) == 0 {
+		return nil, err
+	}
+
+	if r.newestRevision == r.currentRevision && revision.RevisionName() == r.currentRevision {
+		r.ipamRepairRevision = r.currentRevision
+	}
+
+	return standalone, nil
+}
+
+// finishRevision checks installation phase completion and verifies IPAM
+// conversion before completing a new revision or a repair of the current revision.
+func (r *revisionReconciler) finishRevision(ctx context.Context, revision revisiongenerator.InstallerRevision, result machinery.RevisionResult, hasIPAM, deferredIPAM bool) (bool, string) {
+	revisionName := revision.RevisionName()
+
+	if !result.IsComplete() {
+		if deferredIPAM {
+			r.retryIPAM = true
+
+			return false, ipamAdoptionMessage(revisionName, result)
+		}
+
+		return false, waitingRevisionMessage(revisionName, result)
+	}
+
+	if hasIPAM && revisionName == r.newestRevision &&
+		(revisionName != r.currentRevision || revisionName == r.ipamRepairRevision) {
+		if err := verifyIPAMConversion(ctx, r.apiReader, r.client, revision.UnmanagedCRDs()); err != nil {
+			r.retryIPAM = true
+
+			return false, err.Error()
+		}
+
+		r.ipamRepairRevision = ""
+	}
+
+	return true, fmt.Sprintf("Revision %s: complete", revisionName)
+}
+
+// ipamAdoptionMessage uses the core manager probe's message when available and
+// falls back to the revision's general waiting message.
+func ipamAdoptionMessage(revisionName operatorv1.RevisionName, result machinery.RevisionResult) string {
+	for _, phase := range result.GetPhases() {
+		for _, obj := range phase.GetObjects() {
+			if isCoreManager(obj.Object()) && !obj.IsComplete() {
+				probe := obj.ProbeResults().Type(boxcutter.ProgressProbeType)
+				if len(probe.Messages) > 0 {
+					return fmt.Sprintf("Revision %s: %s", revisionName, strings.Join(probe.Messages, "; "))
+				}
+			}
+		}
+	}
+
+	return waitingRevisionMessage(revisionName, result)
 }
 
 // waitingRevisionMessage returns the message to use when a revision is still in progress.
@@ -362,7 +436,7 @@ func (r *revisionReconciler) teardownRevision(
 
 	revisionName := revision.RevisionName()
 
-	bcRevision, err := r.toBoxcutterRevision(ctx, revision)
+	bcRevision, err := r.toBoxcutterRevision(ctx, revision, nil)
 	if err != nil {
 		// We can't teardown this revision if we can't build it, so we consider it complete.
 		return true, "", fmt.Errorf("error building boxcutter revision from API revision %s: %w", apiRevision.Name, reconcile.TerminalError(err))
@@ -421,13 +495,18 @@ func (r *revisionReconciler) proxyReader() client.Reader {
 	return r.client
 }
 
-func (r *revisionReconciler) toBoxcutterRevision(ctx context.Context, revision revisiongenerator.InstallerRevision) (boxcutter.Revision, error) {
+func (r *revisionReconciler) toBoxcutterRevision(ctx context.Context, revision revisiongenerator.InstallerRevision, standalone []string) (boxcutter.Revision, error) {
 	proxyEnvVars, err := util.GetProxyEnvVars(ctx, r.proxyReader())
 	if err != nil {
 		return nil, fmt.Errorf("getting cluster-wide proxy configuration: %w", err)
 	}
 
-	return toBoxcutterRevision(revision, proxyEnvVars, r.collectObjects)
+	if len(standalone) > 0 {
+		probe := ipamAdoptionProbe(ctx, r.apiReader, standalone, revision.UnmanagedCRDs())
+		return toBoxcutterRevision(revision, proxyEnvVars, r.collectObjects, probe)
+	}
+
+	return toBoxcutterRevision(revision, proxyEnvVars, r.collectObjects, nil)
 }
 
 func (r *revisionReconciler) logTeardownPhaseResults(revisionName operatorv1.RevisionName, result machinery.RevisionTeardownResult) {

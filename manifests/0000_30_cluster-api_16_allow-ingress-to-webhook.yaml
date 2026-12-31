@@ -32,3 +32,33 @@ spec:
   podSelector: {} # Allow ingress to all pods in the namespace
   policyTypes:
   - Ingress
+---
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  annotations:
+    exclude.release.openshift.io/internal-openshift-hosted: "true"
+    include.release.openshift.io/self-managed-high-availability: "true"
+    include.release.openshift.io/single-node-developer: "true"
+    release.openshift.io/feature-gate: "ClusterAPIMachineManagement"
+    capability.openshift.io/name: ClusterAPI
+  name: allow-installer-to-core-webhook
+  namespace: openshift-cluster-api
+spec:
+  podSelector:
+    matchLabels:
+      cluster.x-k8s.io/provider: cluster-api
+      control-plane: controller-manager
+  ingress:
+  - from:
+    - namespaceSelector:
+        matchLabels:
+          kubernetes.io/metadata.name: openshift-cluster-api-operator
+      podSelector:
+        matchLabels:
+          k8s-app: capi-installer
+    ports:
+    - port: 9443
+      protocol: TCP
+  policyTypes:
+  - Ingress

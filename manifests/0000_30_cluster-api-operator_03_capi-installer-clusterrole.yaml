@@ -179,6 +179,14 @@ metadata:
   name: capi-installer
   namespace: openshift-cluster-api-operator
 rules:
+# Server-side dry-run creates verify IPAM conversion without allocating addresses.
+- apiGroups:
+  - ipam.cluster.x-k8s.io
+  resources:
+  - ipaddresses
+  - ipaddressclaims
+  verbs:
+  - create
 - apiGroups:
   - coordination.k8s.io
   resources:

@@ -18,11 +18,13 @@ package installer
 
 import (
 	"fmt"
+	"slices"
 
 	corev1 "k8s.io/api/core/v1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"k8s.io/apimachinery/pkg/util/sets"
 	"pkg.package-operator.run/boxcutter"
+	"pkg.package-operator.run/boxcutter/probing"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
 	"github.com/openshift/cluster-capi-operator/pkg/revisiongenerator"
@@ -35,6 +37,7 @@ import (
 // containing the following phases for each of these components:
 // - a phase for the component's CRDs, if any
 // - a phase for the component's remaining objects, if any
+// - during IPAM adoption, the existing IPAM CRDs after the core runtime
 //
 // Although this is not yet the case, toBoxcutterRevision is intended to capture
 // all processing required only at installation time. Ideally InstallerRevision
@@ -44,11 +47,8 @@ func toBoxcutterRevision(
 	installerRevision revisiongenerator.InstallerRevision,
 	proxyEnvVars []corev1.EnvVar,
 	collectObjects func(obj *unstructured.Unstructured),
+	adoptionProbe probing.Prober,
 ) (boxcutter.Revision, error) {
-	probeOpts := []boxcutter.PhaseReconcileOption{
-		boxcutter.WithProbe(boxcutter.ProgressProbeType, progressProbe()),
-	}
-
 	var phases []boxcutter.Phase
 
 	addPhase := func(name string, objects []*unstructured.Unstructured) {
@@ -56,11 +56,7 @@ func toBoxcutterRevision(
 			return
 		}
 
-		objects, adoptOpts := processAdoptExistingAnnotations(objects)
-		bcPhase := boxcutter.NewPhase(name, util.SliceMap(objects, toClientObject)).
-			WithReconcileOptions(append(probeOpts, adoptOpts...)...)
-
-		phases = append(phases, bcPhase)
+		phases = append(phases, providerPhase(name, objects, adoptionProbe))
 	}
 
 	unmanagedSet := sets.New(installerRevision.UnmanagedCRDs()...)
@@ -75,25 +71,20 @@ func toBoxcutterRevision(
 
 		compatObjects = append(compatObjects, compat...)
 
-		// Step 2: Split transformed objects into CRDs and non-CRDs, build phases.
-		var crds, objects []*unstructured.Unstructured
-
-		for _, obj := range transformed {
-			if isCRD(obj) {
-				crds = append(crds, obj)
-			} else {
-				objects = append(objects, obj)
-			}
-		}
-
+		crds, objects, ipam := splitComponentObjects(transformed, adoptionProbe != nil)
 		addPhase(component.Name()+"-crds", crds)
 		addPhase(component.Name(), objects)
+
+		if len(ipam) > 0 && !slices.ContainsFunc(objects, func(obj *unstructured.Unstructured) bool { return isCoreManager(obj) }) {
+			return nil, fmt.Errorf("%w: missing core Cluster API manager in component %s", errIPAMHandoff, component.Name())
+		}
+
+		addPhase(component.Name()+"-ipam", ipam)
 	}
 
 	// Prepend compatibility phase before all component phases.
 	if len(compatObjects) > 0 {
-		compatPhase := boxcutter.NewPhase("compatibility-requirements", util.SliceMap(compatObjects, toClientObject)).
-			WithReconcileOptions(probeOpts...)
+		compatPhase := providerPhase("compatibility-requirements", compatObjects, nil)
 		phases = append([]boxcutter.Phase{compatPhase}, phases...)
 	}
 
@@ -104,6 +95,44 @@ func toBoxcutterRevision(
 	), nil
 }
 
+// providerPhase builds a Boxcutter phase with readiness checks and adds the
+// IPAM adoption probe to the core manager when a handoff is pending.
+func providerPhase(name string, objects []*unstructured.Unstructured, adoptionProbe probing.Prober) boxcutter.Phase {
+	objects, adoptOpts := processAdoptExistingAnnotations(objects)
+	opts := []boxcutter.PhaseReconcileOption{
+		boxcutter.WithProbe(boxcutter.ProgressProbeType, progressProbe()),
+	}
+	opts = append(opts, adoptOpts...)
+
+	if adoptionProbe != nil {
+		for _, obj := range objects {
+			if isCoreManager(obj) {
+				opts = append(opts, boxcutter.WithObjectReconcileOptions(obj,
+					boxcutter.WithProbe(boxcutter.ProgressProbeType, adoptionProbe)))
+			}
+		}
+	}
+
+	return boxcutter.NewPhase(name, util.SliceMap(objects, toClientObject)).WithReconcileOptions(opts...)
+}
+
+// splitComponentObjects groups CRDs and runtime objects for separate phases.
+// During a handoff, managed IPAM CRDs go into their own phase after the runtime.
+func splitComponentObjects(transformed []*unstructured.Unstructured, deferIPAM bool) (crds, objects, ipam []*unstructured.Unstructured) {
+	for _, obj := range transformed {
+		switch {
+		case !isCRD(obj):
+			objects = append(objects, obj)
+		case deferIPAM && isIPAMCRD(obj.GetName()):
+			ipam = append(ipam, obj)
+		default:
+			crds = append(crds, obj)
+		}
+	}
+
+	return crds, objects, ipam
+}
+
 // ValidateRevision validates the installation-time transformations applied by
 // toBoxcutterRevision before the revision controller records a new revision.
 func ValidateRevision(revision revisiongenerator.RenderedRevision) error {
@@ -112,7 +141,7 @@ func ValidateRevision(revision revisiongenerator.RenderedRevision) error {
 		return fmt.Errorf("creating installer revision: %w", err)
 	}
 
-	_, err = toBoxcutterRevision(installerRevision, nil, func(*unstructured.Unstructured) {})
+	_, err = toBoxcutterRevision(installerRevision, nil, func(*unstructured.Unstructured) {}, nil)
 
 	return err
 }

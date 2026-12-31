@@ -21,6 +21,7 @@ import (
 	"errors"
 	"fmt"
 	"strings"
+	"time"
 
 	"github.com/go-logr/logr"
 	configv1 "github.com/openshift/api/config/v1"
@@ -64,6 +65,9 @@ const (
 // InstallerController reconciles ClusterAPI revisions, using boxcutter to apply
 // and manage the lifecycle of CAPI provider components on the cluster.
 type InstallerController struct {
+	// Keep retrying verification after a repair switches the last standalone reference.
+	ipamRepairRevision operatorv1.RevisionName
+
 	client           client.Client
 	apiReader        client.Reader
 	trackingCache    managedcache.TrackingCache
@@ -251,6 +255,7 @@ func (c *InstallerController) reconcile(ctx context.Context, log logr.Logger) op
 	}
 
 	revisionReconciler := newRevisionReconciler(c, log)
+	revisionReconciler.currentRevision = clusterAPI.Status.CurrentRevision
 
 	reconciledRevision, messages, errs := revisionReconciler.reconcile(ctx, clusterAPI.Status.Revisions)
 
@@ -270,11 +275,29 @@ func (c *InstallerController) reconcile(ctx context.Context, log logr.Logger) op
 		return c.success(ctx, log, clusterAPI, *reconciledRevision, errs)
 	}
 
+	return c.incomplete(messages, errs, revisionReconciler.retryIPAM)
+}
+
+// incomplete reports an unfinished revision and schedules a retry when the
+// IPAM handoff is pending, even if no watched object changes.
+func (c *InstallerController) incomplete(messages []string, errs []error, retryIPAM bool) operatorstatus.ReconcileResult {
+	message := strings.Join(messages, "\n")
+
 	if len(errs) > 0 {
+		if retryIPAM {
+			errs = append(errs, fmt.Errorf("%w: %s", errIPAMHandoff, message))
+		}
+
 		return c.error(errs)
 	}
 
-	return ResultGenerator.Progressing(strings.Join(messages, "\n"))
+	result := ResultGenerator.Progressing(message)
+	// A recovering conversion endpoint need not change any watched object.
+	if retryIPAM {
+		return result.WithRequeueAfter(10 * time.Second)
+	}
+
+	return result
 }
 
 func (c *InstallerController) success(ctx context.Context, log logr.Logger, clusterAPI *operatorv1.ClusterAPI, reconciledRevision operatorv1.RevisionName, errs []error) operatorstatus.ReconcileResult {
